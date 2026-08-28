@@ -317,87 +317,171 @@ def _parse_money(raw: str) -> Decimal:
     return Decimal(raw.replace(",", "").replace("$", "").strip())
 
 
+CSV_PREVIEW_SESSION_KEY = "csv_import_preview"
+MAX_PREVIEW_ROWS_DISPLAYED = 500
+
+
+def _is_duplicate_in_db(account_id: int, tx_date: date, description: str, amount: Decimal) -> bool:
+    return Transaction.objects.filter(
+        account_id=account_id, date=tx_date, description=description, amount=amount
+    ).exists()
+
+
 @login_required
 def import_csv(request):
+    if request.method == "POST" and request.POST.get("step") == "confirm":
+        return _confirm_csv_import(request)
     if request.method == "POST":
-        form = CSVImportForm(request.POST, request.FILES)
-        if form.is_valid():
-            account = form.cleaned_data["account"]
-            uploaded = form.cleaned_data["csv_file"]
-            date_col = (form.cleaned_data.get("date_column") or "date").strip().lower()
-            desc_col = (form.cleaned_data.get("description_column") or "description").strip().lower()
-            amount_col = (form.cleaned_data.get("amount_column") or "").strip().lower()
-            debit_col = (form.cleaned_data.get("debit_column") or "").strip().lower()
-            credit_col = (form.cleaned_data.get("credit_column") or "").strip().lower()
-            date_format = form.cleaned_data.get("date_format") or "auto"
-            flip_sign = form.cleaned_data.get("flip_sign")
+        return _preview_csv_import(request)
 
-            using_debit_credit = bool(debit_col or credit_col)
-            if not using_debit_credit and not amount_col:
-                amount_col = "amount"
+    request.session.pop(CSV_PREVIEW_SESSION_KEY, None)
+    return render(request, "budget/import_csv.html", {"form": CSVImportForm()})
 
-            decoded = io.TextIOWrapper(uploaded.file, encoding="utf-8-sig")
-            reader = csv.DictReader(decoded)
-            fieldnames = [f.strip().lower() for f in (reader.fieldnames or [])]
 
-            required = {date_col, desc_col}
-            if using_debit_credit:
-                required |= {c for c in (debit_col, credit_col) if c}
-            else:
-                required.add(amount_col)
+def _preview_csv_import(request):
+    form = CSVImportForm(request.POST, request.FILES)
+    if not form.is_valid():
+        return render(request, "budget/import_csv.html", {"form": form})
 
-            if not required.issubset(set(fieldnames)):
-                messages.error(
-                    request,
-                    "Couldn't find all the mapped columns in this file. Looking for: "
-                    f"{', '.join(sorted(required))}. Found in the file: "
-                    f"{', '.join(reader.fieldnames or [])}. Fill in the column mapping "
-                    "fields to match your file's actual headers.",
-                )
-                return redirect("budget:import_csv")
+    account = form.cleaned_data["account"]
+    uploaded = form.cleaned_data["csv_file"]
+    date_col = (form.cleaned_data.get("date_column") or "date").strip().lower()
+    desc_col = (form.cleaned_data.get("description_column") or "description").strip().lower()
+    amount_col = (form.cleaned_data.get("amount_column") or "").strip().lower()
+    debit_col = (form.cleaned_data.get("debit_column") or "").strip().lower()
+    credit_col = (form.cleaned_data.get("credit_column") or "").strip().lower()
+    date_format = form.cleaned_data.get("date_format") or "auto"
+    flip_sign = form.cleaned_data.get("flip_sign")
 
-            created, skipped, auto_categorized = 0, 0, 0
-            for raw_row in reader:
-                row = {k.strip().lower(): (v or "").strip() for k, v in raw_row.items()}
-                try:
-                    tx_date = _parse_csv_date(row[date_col], date_format)
-                    if using_debit_credit:
-                        debit = _parse_money(row[debit_col]) if debit_col and row.get(debit_col) else Decimal("0")
-                        credit = _parse_money(row[credit_col]) if credit_col and row.get(credit_col) else Decimal("0")
-                        amount = credit - abs(debit)
-                    else:
-                        amount = _parse_money(row[amount_col])
-                        if flip_sign:
-                            amount = -amount
-                except (ValueError, InvalidOperation, KeyError, IndexError):
-                    skipped += 1
-                    continue
+    using_debit_credit = bool(debit_col or credit_col)
+    if not using_debit_credit and not amount_col:
+        amount_col = "amount"
 
-                description = row.get(desc_col, "")[:255]
-                category = _auto_categorize(description)
-                if category:
-                    auto_categorized += 1
+    decoded = io.TextIOWrapper(uploaded.file, encoding="utf-8-sig")
+    reader = csv.DictReader(decoded)
+    fieldnames = [f.strip().lower() for f in (reader.fieldnames or [])]
 
-                Transaction.objects.create(
-                    account=account,
-                    category=category,
-                    date=tx_date,
-                    description=description,
-                    amount=amount,
-                    imported=True,
-                )
-                created += 1
-
-            messages.success(
-                request,
-                f"Imported {created} transactions ({auto_categorized} auto-categorized, "
-                f"{skipped} skipped due to bad rows).",
-            )
-            return redirect("budget:dashboard")
+    required = {date_col, desc_col}
+    if using_debit_credit:
+        required |= {c for c in (debit_col, credit_col) if c}
     else:
-        form = CSVImportForm()
+        required.add(amount_col)
 
-    return render(request, "budget/import_csv.html", {"form": form})
+    if not required.issubset(set(fieldnames)):
+        messages.error(
+            request,
+            "Couldn't find all the mapped columns in this file. Looking for: "
+            f"{', '.join(sorted(required))}. Found in the file: "
+            f"{', '.join(reader.fieldnames or [])}. Fill in the column mapping "
+            "fields to match your file's actual headers.",
+        )
+        return redirect("budget:import_csv")
+
+    preview_rows = []
+    skipped = 0
+    seen_signatures = set()
+
+    for raw_row in reader:
+        row = {k.strip().lower(): (v or "").strip() for k, v in raw_row.items()}
+        try:
+            tx_date = _parse_csv_date(row[date_col], date_format)
+            if using_debit_credit:
+                debit = _parse_money(row[debit_col]) if debit_col and row.get(debit_col) else Decimal("0")
+                credit = _parse_money(row[credit_col]) if credit_col and row.get(credit_col) else Decimal("0")
+                amount = credit - abs(debit)
+            else:
+                amount = _parse_money(row[amount_col])
+                if flip_sign:
+                    amount = -amount
+        except (ValueError, InvalidOperation, KeyError, IndexError):
+            skipped += 1
+            continue
+
+        description = row.get(desc_col, "")[:255]
+        category = _auto_categorize(description)
+
+        signature = (tx_date.isoformat(), description, str(amount))
+        is_duplicate = signature in seen_signatures or _is_duplicate_in_db(
+            account.id, tx_date, description, amount
+        )
+        seen_signatures.add(signature)
+
+        preview_rows.append(
+            {
+                "date": tx_date.isoformat(),
+                "description": description,
+                "amount": str(amount),
+                "category_id": category.id if category else None,
+                "category_name": category.name if category else None,
+                "is_duplicate": is_duplicate,
+            }
+        )
+
+    if not preview_rows and skipped == 0:
+        messages.error(request, "No rows found in that file.")
+        return redirect("budget:import_csv")
+
+    request.session[CSV_PREVIEW_SESSION_KEY] = {
+        "account_id": account.id,
+        "rows": preview_rows,
+        "skipped_bad_rows": skipped,
+    }
+
+    new_count = sum(1 for r in preview_rows if not r["is_duplicate"])
+    duplicate_count = len(preview_rows) - new_count
+    auto_categorized_count = sum(1 for r in preview_rows if r["category_id"] and not r["is_duplicate"])
+
+    context = {
+        "account": account,
+        "rows": preview_rows[:MAX_PREVIEW_ROWS_DISPLAYED],
+        "truncated": len(preview_rows) > MAX_PREVIEW_ROWS_DISPLAYED,
+        "total_rows": len(preview_rows),
+        "new_count": new_count,
+        "duplicate_count": duplicate_count,
+        "auto_categorized_count": auto_categorized_count,
+        "skipped_bad_rows": skipped,
+    }
+    return render(request, "budget/import_preview.html", context)
+
+
+def _confirm_csv_import(request):
+    data = request.session.get(CSV_PREVIEW_SESSION_KEY)
+    if not data:
+        messages.error(request, "That import preview expired — please upload the file again.")
+        return redirect("budget:import_csv")
+
+    account = get_object_or_404(Account, pk=data["account_id"])
+    include_duplicates = request.POST.get("include_duplicates") == "on"
+
+    created, skipped_duplicates, auto_categorized = 0, 0, 0
+    for row in data["rows"]:
+        if row["is_duplicate"] and not include_duplicates:
+            skipped_duplicates += 1
+            continue
+
+        category_id = row["category_id"]
+        if category_id:
+            auto_categorized += 1
+
+        Transaction.objects.create(
+            account=account,
+            category_id=category_id,
+            date=date.fromisoformat(row["date"]),
+            description=row["description"],
+            amount=Decimal(row["amount"]),
+            imported=True,
+        )
+        created += 1
+
+    request.session.pop(CSV_PREVIEW_SESSION_KEY, None)
+
+    messages.success(
+        request,
+        f"Imported {created} transactions ({auto_categorized} auto-categorized, "
+        f"{skipped_duplicates} likely duplicates skipped, "
+        f"{data['skipped_bad_rows']} skipped due to bad rows).",
+    )
+    return redirect("budget:dashboard")
 
 
 @login_required

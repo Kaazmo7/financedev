@@ -125,26 +125,44 @@ class CSVImportTests(TestCase):
         self.groceries = Category.objects.create(name="Groceries", group=Category.GROUP_NEEDS)
         CategoryRule.objects.create(keyword="KROGER", category=self.groceries)
 
-    def test_import_creates_and_autocategorizes_transactions(self):
-        csv_content = (
+    def _upload(self, csv_content, filename="transactions.csv", extra=None):
+        upload = io.BytesIO(csv_content.encode("utf-8"))
+        upload.name = filename
+        data = {"account": self.checking.id, "csv_file": upload}
+        if extra:
+            data.update(extra)
+        return self.client.post(reverse("budget:import_csv"), data, follow=True)
+
+    def test_preview_step_does_not_create_transactions(self):
+        response = self._upload(
             "date,description,amount\n"
             "2026-08-01,KROGER #123,-54.32\n"
             "2026-08-02,DIRECT DEPOSIT PAYROLL,2400.00\n"
         )
-        upload = io.BytesIO(csv_content.encode("utf-8"))
-        upload.name = "transactions.csv"
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Confirm Import")
+        self.assertEqual(Transaction.objects.count(), 0)
+        self.assertEqual(response.context["new_count"], 2)
+        self.assertEqual(response.context["auto_categorized_count"], 1)
 
-        response = self.client.post(
-            reverse("budget:import_csv"),
-            {"account": self.checking.id, "csv_file": upload},
-            follow=True,
+    def test_confirm_step_creates_and_autocategorizes_transactions(self):
+        self._upload(
+            "date,description,amount\n"
+            "2026-08-01,KROGER #123,-54.32\n"
+            "2026-08-02,DIRECT DEPOSIT PAYROLL,2400.00\n"
         )
+        response = self.client.post(reverse("budget:import_csv"), {"step": "confirm"}, follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(Transaction.objects.count(), 2)
 
         kroger_tx = Transaction.objects.get(description__icontains="KROGER")
         self.assertEqual(kroger_tx.category, self.groceries)
         self.assertEqual(kroger_tx.amount, Decimal("-54.32"))
+
+    def test_confirm_without_preview_shows_error(self):
+        response = self.client.post(reverse("budget:import_csv"), {"step": "confirm"}, follow=True)
+        self.assertEqual(Transaction.objects.count(), 0)
+        self.assertContains(response, "expired")
 
     def test_import_rejects_missing_columns(self):
         csv_content = "date,amount\n2026-08-01,-10.00\n"
@@ -158,6 +176,45 @@ class CSVImportTests(TestCase):
         )
         self.assertEqual(Transaction.objects.count(), 0)
         self.assertContains(response, "find all the mapped columns")
+
+    def test_flags_transaction_already_in_db_as_duplicate(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-01",
+            description="KROGER #123", amount=Decimal("-54.32"),
+        )
+        response = self._upload("date,description,amount\n2026-08-01,KROGER #123,-54.32\n")
+        self.assertEqual(response.context["duplicate_count"], 1)
+        self.assertEqual(response.context["new_count"], 0)
+
+    def test_duplicate_skipped_by_default_on_confirm(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-01",
+            description="KROGER #123", amount=Decimal("-54.32"),
+        )
+        self._upload("date,description,amount\n2026-08-01,KROGER #123,-54.32\n")
+        self.client.post(reverse("budget:import_csv"), {"step": "confirm"}, follow=True)
+        # Still just the one original transaction — the duplicate wasn't imported.
+        self.assertEqual(Transaction.objects.count(), 1)
+
+    def test_include_duplicates_checkbox_imports_anyway(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-01",
+            description="KROGER #123", amount=Decimal("-54.32"),
+        )
+        self._upload("date,description,amount\n2026-08-01,KROGER #123,-54.32\n")
+        self.client.post(
+            reverse("budget:import_csv"), {"step": "confirm", "include_duplicates": "on"}, follow=True
+        )
+        self.assertEqual(Transaction.objects.count(), 2)
+
+    def test_repeated_row_within_same_file_flagged_as_duplicate(self):
+        response = self._upload(
+            "date,description,amount\n"
+            "2026-08-01,KROGER #123,-54.32\n"
+            "2026-08-01,KROGER #123,-54.32\n"
+        )
+        self.assertEqual(response.context["new_count"], 1)
+        self.assertEqual(response.context["duplicate_count"], 1)
 
 
 class LoanPayoffSimulationTests(TestCase):
@@ -491,6 +548,9 @@ class FlexibleCSVImportTests(TestCase):
         self.client.login(username="tester", password="pw12345!")
         self.checking = Account.objects.create(name="Checking", account_type="checking", balance=1000)
 
+    def _confirm(self):
+        return self.client.post(reverse("budget:import_csv"), {"step": "confirm"}, follow=True)
+
     def test_custom_column_names(self):
         csv_content = (
             "Transaction Date,Memo,Amt\n"
@@ -498,7 +558,7 @@ class FlexibleCSVImportTests(TestCase):
         )
         upload = io.BytesIO(csv_content.encode("utf-8"))
         upload.name = "custom.csv"
-        response = self.client.post(
+        preview = self.client.post(
             reverse("budget:import_csv"),
             {
                 "account": self.checking.id, "csv_file": upload,
@@ -507,6 +567,8 @@ class FlexibleCSVImportTests(TestCase):
             },
             follow=True,
         )
+        self.assertEqual(preview.status_code, 200)
+        response = self._confirm()
         self.assertEqual(response.status_code, 200)
         tx = Transaction.objects.get(description="Coffee Shop")
         self.assertEqual(tx.date, date(2026, 8, 1))
@@ -520,7 +582,7 @@ class FlexibleCSVImportTests(TestCase):
         )
         upload = io.BytesIO(csv_content.encode("utf-8"))
         upload.name = "splitcols.csv"
-        response = self.client.post(
+        self.client.post(
             reverse("budget:import_csv"),
             {
                 "account": self.checking.id, "csv_file": upload,
@@ -528,6 +590,7 @@ class FlexibleCSVImportTests(TestCase):
             },
             follow=True,
         )
+        response = self._confirm()
         self.assertEqual(response.status_code, 200)
         rent = Transaction.objects.get(description="Rent")
         paycheck = Transaction.objects.get(description="Paycheck")
@@ -538,11 +601,12 @@ class FlexibleCSVImportTests(TestCase):
         csv_content = "date,description,amount\n2026-08-01,Groceries,54.32\n"
         upload = io.BytesIO(csv_content.encode("utf-8"))
         upload.name = "flipped.csv"
-        response = self.client.post(
+        self.client.post(
             reverse("budget:import_csv"),
             {"account": self.checking.id, "csv_file": upload, "flip_sign": "on"},
             follow=True,
         )
+        response = self._confirm()
         self.assertEqual(response.status_code, 200)
         tx = Transaction.objects.get(description="Groceries")
         self.assertEqual(tx.amount, Decimal("-54.32"))

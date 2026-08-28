@@ -45,7 +45,13 @@ Then use the app itself (Dashboard, Transactions, Import CSV, and the **Tools** 
   flag as a transfer, and optionally save the correction as a permanent auto-categorization rule
 - **Import CSV** — upload a bank/credit union export. Defaults to `date`/`description`/`amount`
   columns, but you can map different header names, split debit/credit columns, pick a date
-  format, or flip the sign convention if your bank's export doesn't match
+  format, or flip the sign convention if your bank's export doesn't match. Nothing is saved
+  on upload — you get a **preview** first (per row: parsed date/description/amount, detected
+  category, new vs. likely-duplicate) and only Confirm Import actually creates transactions.
+  Likely duplicates (same account/date/description/amount as one already in the app, or
+  repeated within the same file) are flagged and excluded by default — useful since bank
+  exports often overlap date ranges — with a checkbox to import them anyway if a row is
+  flagged that genuinely isn't a duplicate (e.g. two identical $5 coffees on the same day).
 - **Loan Payoff** (Tools) — avalanche vs. snowball simulation for your loan accounts
 - **Net Worth Trend** (Tools) — a snapshot is recorded automatically each time you view the
   current month's dashboard, charted over time
@@ -113,13 +119,15 @@ self-hosting somewhere long-term — the SQLite file is your only copy of your d
 python manage.py test budget -v 2
 ```
 
-37 tests cover: the budget-split math (gross vs. net tithe basis), dashboard net worth and
+43 tests cover: the budget-split math (gross vs. net tithe basis), dashboard net worth and
 actual-spend calculations (including transfer exclusion and budget alerts), CSV import
-(default columns, custom column mapping, debit/credit split columns, sign-flipping, and
-rejecting malformed files), the loan payoff simulator (avalanche vs. snowball ordering, the
-"avalanche never costs more interest than snowball" property, and edge cases), transaction
-editing and rule-learning, net worth snapshot recording, goals progress math, recurring item
-status, contribution room math, the giving report, the monthly summary, and the optional
+(default columns, custom column mapping, debit/credit split columns, sign-flipping, rejecting
+malformed files, the preview/confirm split not creating transactions early, and duplicate
+detection — both against existing transactions and repeats within the same file), the loan
+payoff simulator (avalanche vs. snowball ordering, the "avalanche never costs more interest
+than snowball" property, and edge cases), transaction editing and rule-learning, net worth
+snapshot recording, goals progress math, recurring item status, contribution room math, the
+giving report, the monthly summary, and the optional
 Ollama integration (mocked — no live server needed to test it).
 
 ## Deploying with Docker

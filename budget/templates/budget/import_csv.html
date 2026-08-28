@@ -9,11 +9,12 @@
     money in, negative = money out) — if your bank's export uses different header names, or
     splits amount into separate debit/credit columns, or a different date format, fill in the
     mapping fields below to match. Rows are matched against your category rules automatically
-    where possible.</p>
+    where possible. You'll get a preview — with likely duplicates flagged — before anything
+    is actually saved.</p>
   <form method="post" enctype="multipart/form-data">
     {% csrf_token %}
     {{ form.as_p }}
-    <button class="btn" type="submit">Import</button>
+    <button class="btn" type="submit">Preview Import</button>
   </form>
 </div>
 

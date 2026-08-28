@@ -1,0 +1,58 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Confirm Import — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="card">
+  <h1>Confirm Import — {{ account.name }}</h1>
+  <p>
+    <strong>{{ new_count }}</strong> new transaction{{ new_count|pluralize }} ready to import
+    ({{ auto_categorized_count }} auto-categorized).
+    {% if duplicate_count %}
+      <span style="color: var(--warn);">{{ duplicate_count }} look{{ duplicate_count|pluralize:"s," }}
+      like duplicate{{ duplicate_count|pluralize }} of transactions already in this account
+      (same date, description, and amount) and will be skipped by default.</span>
+    {% endif %}
+    {% if skipped_bad_rows %}
+      <span class="muted">{{ skipped_bad_rows }} row{{ skipped_bad_rows|pluralize }} couldn't be
+      parsed and will be skipped.</span>
+    {% endif %}
+  </p>
+
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="step" value="confirm">
+    {% if duplicate_count %}
+    <p>
+      <label><input type="checkbox" name="include_duplicates"> Import the likely-duplicate
+        rows anyway</label>
+    </p>
+    {% endif %}
+    <button class="btn" type="submit">Confirm Import ({{ new_count }} transaction{{ new_count|pluralize }})</button>
+    <a href="{% url 'budget:import_csv' %}" class="muted" style="margin-left:12px;">Cancel, start over</a>
+  </form>
+</div>
+
+<div class="card">
+  {% if truncated %}
+  <p class="muted">Showing the first {{ rows|length }} of {{ total_rows }} rows — all of them
+    will still be imported on confirm, this is just a preview.</p>
+  {% endif %}
+  <table>
+    <tr><th>Date</th><th>Description</th><th class="num">Amount</th><th>Category</th><th>Status</th></tr>
+    {% for row in rows %}
+    <tr>
+      <td>{{ row.date }}</td>
+      <td>{{ row.description }}</td>
+      <td class="num">${{ row.amount }}</td>
+      <td>{{ row.category_name|default:"—" }}</td>
+      <td>
+        {% if row.is_duplicate %}<span class="chip" style="color: var(--warn);">likely duplicate</span>
+        {% else %}<span class="chip" style="color: var(--good);">new</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+
+{% endblock %}
