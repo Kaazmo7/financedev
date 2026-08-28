@@ -1,0 +1,29 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Transactions — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="month-nav">
+  <a href="?month={{ prev_month }}">&larr;</a>
+  <h1>Transactions — {{ period_label }}</h1>
+  <a href="?month={{ next_month }}">&rarr;</a>
+</div>
+
+<div class="card">
+  <table>
+    <tr><th>Date</th><th>Account</th><th>Description</th><th>Category</th><th class="num">Amount</th></tr>
+    {% for tx in transactions %}
+    <tr>
+      <td>{{ tx.date }}</td>
+      <td>{{ tx.account }}</td>
+      <td>{{ tx.description }}</td>
+      <td>{{ tx.category|default:"—" }}</td>
+      <td class="num {% if tx.amount < 0 %}neg{% else %}pos{% endif %}">${{ tx.amount|floatformat:2|intcomma }}</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="5" class="muted">No transactions this month.</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+{% endblock %}

@@ -1,0 +1,18 @@
+{% extends "budget/base.html" %}
+{% block title %}Import CSV — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="card">
+  <h1>Import Transactions</h1>
+  <p class="muted">Upload a CSV export from your bank/credit union with columns
+    <code>date</code> (YYYY-MM-DD), <code>description</code>, and <code>amount</code>
+    (positive = money in, negative = money out). Rows are matched against your
+    category rules automatically where possible.</p>
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button class="btn" type="submit">Import</button>
+  </form>
+</div>
+
+{% endblock %}

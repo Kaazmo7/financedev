@@ -1,0 +1,87 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Dashboard — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="month-nav">
+  <a href="?month={{ prev_month }}">&larr;</a>
+  <h1>{{ period_label }}</h1>
+  <a href="?month={{ next_month }}">&rarr;</a>
+</div>
+
+{% if not income_profile %}
+<div class="card">
+  <p>No active income profile yet, so there's no planned budget to compare against.
+  Add one in the <a href="/admin/budget/incomeprofile/add/">admin</a> (paycheck amount,
+  frequency, giving %, and needs/wants/savings split) to see planned vs. actual here.</p>
+</div>
+{% endif %}
+
+<div class="grid-2">
+  <div class="card">
+    <h2>Budget vs. Actual</h2>
+    <table>
+      <tr><th>Category</th><th class="num">Planned</th><th class="num">Actual</th><th class="num">Remaining</th></tr>
+      {% for row in budget_rows %}
+      <tr>
+        <td>
+          {{ row.label }}
+          <div class="bar-track" style="margin-top:4px;">
+            <div class="bar-fill {% if row.pct_used > 100 %}over{% endif %}"
+                 style="width: {{ row.pct_used|floatformat:0 }}%; max-width:100%;"></div>
+          </div>
+        </td>
+        <td class="num">${{ row.planned|floatformat:2|intcomma }}</td>
+        <td class="num">${{ row.actual|floatformat:2|intcomma }}</td>
+        <td class="num {% if row.remaining < 0 %}neg{% else %}pos{% endif %}">
+          ${{ row.remaining|floatformat:2|intcomma }}
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+    <p class="muted" style="margin-top:12px;">
+      Income received this month: ${{ income_actual|floatformat:2|intcomma }}
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>Net Worth</h2>
+    <table>
+      {% for account in accounts %}
+      <tr>
+        <td>{{ account.name }} <span class="muted">({{ account.get_account_type_display }})</span></td>
+        <td class="num {% if account.is_liability %}neg{% endif %}">
+          {% if account.is_liability %}-{% endif %}${{ account.balance|floatformat:2|intcomma }}
+        </td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="2" class="muted">No accounts yet — add some in the admin.</td></tr>
+      {% endfor %}
+    </table>
+    <table style="margin-top:10px;">
+      <tr><td>Assets</td><td class="num pos">${{ assets_total|floatformat:2|intcomma }}</td></tr>
+      <tr><td>Liabilities</td><td class="num neg">-${{ liabilities_total|floatformat:2|intcomma }}</td></tr>
+      <tr><td><strong>Net Worth</strong></td><td class="num"><strong>${{ net_worth|floatformat:2|intcomma }}</strong></td></tr>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Recent Transactions ({{ period_label }})</h2>
+  <table>
+    <tr><th>Date</th><th>Description</th><th>Category</th><th class="num">Amount</th></tr>
+    {% for tx in recent_transactions %}
+    <tr>
+      <td>{{ tx.date }}</td>
+      <td>{{ tx.description }}</td>
+      <td>{{ tx.category|default:"—" }}</td>
+      <td class="num {% if tx.amount < 0 %}neg{% else %}pos{% endif %}">${{ tx.amount|floatformat:2|intcomma }}</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="4" class="muted">No transactions this month yet.</td></tr>
+    {% endfor %}
+  </table>
+  <p style="margin-top:14px;"><a class="btn" href="{% url 'budget:transactions_list' %}">View all</a></p>
+</div>
+
+{% endblock %}

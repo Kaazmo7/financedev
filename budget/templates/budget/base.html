@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>{% block title %}Finance Dev{% endblock %}</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #262b36; --text: #e8eaf0;
+    --muted: #9aa2b1; --accent: #5b8cff; --good: #3ecf8e; --warn: #f2b84b; --bad: #f26a6a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 24px; border-bottom: 1px solid var(--border); background: var(--panel);
+  }
+  header a { color: var(--text); text-decoration: none; font-weight: 600; }
+  nav a { color: var(--muted); text-decoration: none; margin-left: 18px; font-size: 14px; }
+  nav a:hover { color: var(--text); }
+  main { max-width: 960px; margin: 0 auto; padding: 24px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 18px 20px; margin-bottom: 18px;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em;
+       margin: 0 0 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; text-transform: uppercase; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .pos { color: var(--good); }
+  .neg { color: var(--bad); }
+  .bar-track { background: #232734; border-radius: 6px; height: 8px; overflow: hidden; }
+  .bar-fill { height: 100%; background: var(--accent); }
+  .bar-fill.over { background: var(--bad); }
+  .month-nav { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+  .month-nav a { color: var(--muted); text-decoration: none; }
+  .btn {
+    display: inline-block; background: var(--accent); color: white; padding: 8px 14px;
+    border-radius: 6px; text-decoration: none; font-size: 14px; border: none; cursor: pointer;
+  }
+  .muted { color: var(--muted); font-size: 13px; }
+  .messages { list-style: none; padding: 0; margin: 0 0 16px; }
+  .messages li { padding: 10px 14px; border-radius: 6px; margin-bottom: 8px; font-size: 14px; }
+  .messages .success { background: rgba(62,207,142,.15); color: var(--good); }
+  .messages .error { background: rgba(242,106,106,.15); color: var(--bad); }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 640px) { .grid-2 { grid-template-columns: 1fr; } }
+  form p { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; }
+  input, select { background: #10131a; border: 1px solid var(--border); color: var(--text);
+    padding: 8px 10px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <a href="{% url 'budget:dashboard' %}">Finance Dev</a>
+  <nav>
+    <a href="{% url 'budget:dashboard' %}">Dashboard</a>
+    <a href="{% url 'budget:transactions_list' %}">Transactions</a>
+    <a href="{% url 'budget:import_csv' %}">Import CSV</a>
+    <a href="/admin/">Admin</a>
+    {% if user.is_authenticated %}<a href="{% url 'logout' %}">Log out</a>{% endif %}
+  </nav>
+</header>
+<main>
+  {% if messages %}
+  <ul class="messages">
+    {% for message in messages %}<li class="{{ message.tags }}">{{ message }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>
