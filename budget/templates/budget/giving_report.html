@@ -1,0 +1,23 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Giving Report — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="card">
+  <div class="month-nav">
+    <a href="?year={{ year|add:"-1" }}">&larr;</a>
+    <h1>Giving — {{ year }}</h1>
+    <a href="?year={{ year|add:"1" }}">&rarr;</a>
+  </div>
+  <p class="muted">Total giving-category spending for the year — useful for your own
+    charitable-deduction records at tax time.</p>
+  <table>
+    <tr><th>Month</th><th class="num">Amount</th></tr>
+    {% for row in rows %}
+    <tr><td>{{ row.label }}</td><td class="num">${{ row.amount|floatformat:2|intcomma }}</td></tr>
+    {% endfor %}
+    <tr><td><strong>Total</strong></td><td class="num"><strong>${{ total|floatformat:2|intcomma }}</strong></td></tr>
+  </table>
+</div>
+
+{% endblock %}

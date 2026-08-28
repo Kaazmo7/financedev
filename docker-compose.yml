@@ -1,0 +1,22 @@
+services:
+  web:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set a real secret key in .env}
+      DJANGO_DEBUG: "False"
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-127.0.0.1,localhost}
+      DJANGO_SUPERUSER_USERNAME: ${DJANGO_SUPERUSER_USERNAME:-}
+      DJANGO_SUPERUSER_EMAIL: ${DJANGO_SUPERUSER_EMAIL:-}
+      DJANGO_SUPERUSER_PASSWORD: ${DJANGO_SUPERUSER_PASSWORD:-}
+      DJANGO_OLLAMA_ENABLED: ${DJANGO_OLLAMA_ENABLED:-False}
+      DJANGO_OLLAMA_HOST: ${DJANGO_OLLAMA_HOST:-http://host.docker.internal:11434}
+      DJANGO_DB_PATH: /app/data/db.sqlite3
+    volumes:
+      - financedev-data:/app/data
+      - ./backups:/app/backups
+    restart: unless-stopped
+
+volumes:
+  financedev-data:

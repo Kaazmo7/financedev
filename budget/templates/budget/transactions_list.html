@@ -11,17 +11,18 @@
 
 <div class="card">
   <table>
-    <tr><th>Date</th><th>Account</th><th>Description</th><th>Category</th><th class="num">Amount</th></tr>
+    <tr><th>Date</th><th>Account</th><th>Description</th><th>Category</th><th class="num">Amount</th><th></th></tr>
     {% for tx in transactions %}
     <tr>
       <td>{{ tx.date }}</td>
       <td>{{ tx.account }}</td>
-      <td>{{ tx.description }}</td>
+      <td>{{ tx.description }}{% if tx.is_transfer %} <span class="chip">transfer</span>{% endif %}</td>
       <td>{{ tx.category|default:"—" }}</td>
       <td class="num {% if tx.amount < 0 %}neg{% else %}pos{% endif %}">${{ tx.amount|floatformat:2|intcomma }}</td>
+      <td><a href="{% url 'budget:transaction_edit' tx.pk %}?next={{ request.get_full_path|urlencode }}">Edit</a></td>
     </tr>
     {% empty %}
-    <tr><td colspan="5" class="muted">No transactions this month.</td></tr>
+    <tr><td colspan="6" class="muted">No transactions this month.</td></tr>
     {% endfor %}
   </table>
 </div>

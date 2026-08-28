@@ -1,0 +1,39 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Contribution Room — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="card">
+  <h1>Retirement Contribution Room — {{ year }}</h1>
+  <p class="muted">Counts positive (money-in) transactions posted directly to your 401(k)/Roth
+    IRA accounts this calendar year against the IRS limit for that account type. Limits are
+    stored in the <a href="/admin/budget/contributionlimit/">admin</a> — seed the current
+    year with <code>python manage.py seed_contribution_limits</code>, and add a new row each
+    January when the IRS announces the next year's limits.</p>
+</div>
+
+{% for row in rows %}
+<div class="card">
+  <h2>{{ row.label }}</h2>
+  {% if row.limit %}
+  <div class="bar-track" style="margin-bottom:10px;">
+    <div class="bar-fill {% if row.pct_used >= 100 %}over{% endif %}"
+         style="width: {{ row.pct_used|floatformat:0 }}%; max-width:100%;"></div>
+  </div>
+  <p>${{ row.contributed|floatformat:2|intcomma }} contributed of
+    ${{ row.limit|floatformat:2|intcomma }} limit ({{ row.pct_used|floatformat:0 }}%) —
+    ${{ row.remaining|floatformat:2|intcomma }} of room left this year.
+    {% if row.catch_up_limit %}<span class="muted">(+${{ row.catch_up_limit|floatformat:2|intcomma }} catch-up if you're 50+)</span>{% endif %}
+  </p>
+  {% else %}
+  <p class="muted">${{ row.contributed|floatformat:2|intcomma }} contributed this year — no
+    {{ year }} limit on file yet, run <code>seed_contribution_limits</code> or add one in
+    the admin.</p>
+  {% endif %}
+</div>
+{% empty %}
+<div class="card"><p class="muted">No 401(k)/Roth IRA accounts yet — add one in the admin
+  to track contribution room.</p></div>
+{% endfor %}
+
+{% endblock %}

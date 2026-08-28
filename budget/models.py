@@ -113,6 +113,11 @@ class Transaction(models.Model):
     # Positive = inflow (paycheck, deposit). Negative = outflow (spending, giving, transfer out).
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     imported = models.BooleanField(default=False)
+    is_transfer = models.BooleanField(
+        default=False,
+        help_text="Money moving between your own accounts — excluded from income/spending "
+        "totals so it doesn't distort the budget-vs-actual numbers.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -209,3 +214,122 @@ class IncomeProfile(models.Model):
             Category.GROUP_WANTS: wants,
             Category.GROUP_SAVINGS_DEBT: savings_debt,
         }
+
+
+class NetWorthSnapshot(models.Model):
+    """One row per month: assets/liabilities/net worth at the time it was recorded, so net
+    worth can be charted as a trend instead of only ever showing the current instant."""
+
+    date = models.DateField(unique=True, help_text="Normalized to the 1st of the month.")
+    assets_total = models.DecimalField(max_digits=12, decimal_places=2)
+    liabilities_total = models.DecimalField(max_digits=12, decimal_places=2)
+    net_worth = models.DecimalField(max_digits=12, decimal_places=2)
+    recorded_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["date"]
+
+    def __str__(self):
+        return f"{self.date:%B %Y}: ${self.net_worth}"
+
+
+class Goal(models.Model):
+    """A savings target — either a general emergency fund or a named sinking fund
+    (car, travel, gear, etc). Progress tracks either a linked Account's balance or a
+    manually-updated amount, whichever is set."""
+
+    GOAL_EMERGENCY_FUND = "emergency_fund"
+    GOAL_SAVINGS = "savings"
+    GOAL_TYPE_CHOICES = [
+        (GOAL_EMERGENCY_FUND, "Emergency Fund"),
+        (GOAL_SAVINGS, "Savings Goal"),
+    ]
+
+    name = models.CharField(max_length=100)
+    goal_type = models.CharField(max_length=20, choices=GOAL_TYPE_CHOICES, default=GOAL_SAVINGS)
+    target_amount = models.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text="Dollar target. For an emergency fund, a common starting point is "
+        "3-6 months of essential expenses — see the suggestion on the Goals page.",
+    )
+    account = models.ForeignKey(
+        Account, on_delete=models.SET_NULL, null=True, blank=True,
+        help_text="If set, progress tracks this account's balance automatically.",
+    )
+    manual_current_amount = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0.00"),
+        help_text="Used only when no account is linked above.",
+    )
+    target_date = models.DateField(null=True, blank=True)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["goal_type", "name"]
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def current_amount(self) -> Decimal:
+        if self.account is not None:
+            return self.account.balance
+        return self.manual_current_amount
+
+    @property
+    def progress_pct(self) -> Decimal:
+        if not self.target_amount:
+            return Decimal("0")
+        pct = (self.current_amount / self.target_amount * Decimal("100")).quantize(Decimal("0.1"))
+        return min(pct, Decimal("100"))
+
+    @property
+    def remaining(self) -> Decimal:
+        return max(self.target_amount - self.current_amount, Decimal("0.00"))
+
+
+class RecurringItem(models.Model):
+    """A fixed, expected bill/contribution — used to show 'expected but not posted yet' on
+    the dashboard rather than only reacting after the fact to what's already in the CSV."""
+
+    name = models.CharField(max_length=100)
+    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name="recurring_items")
+    expected_amount = models.DecimalField(
+        max_digits=10, decimal_places=2,
+        help_text="Negative for an expense/outflow, positive for expected income.",
+    )
+    day_of_month = models.PositiveSmallIntegerField(
+        help_text="Day of the month it's typically due/expected (1-31)."
+    )
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["day_of_month", "name"]
+
+    def __str__(self):
+        return f"{self.name} (~${abs(self.expected_amount)} on day {self.day_of_month})"
+
+
+class ContributionLimit(models.Model):
+    """Annual IRS contribution limits by account type, so 'room left this year' can be shown
+    without hard-coding a figure that changes every year. Seeded with verified figures via
+    the seed_contribution_limits management command; add a new row each year going forward."""
+
+    ACCOUNT_TYPE_CHOICES = [
+        ("retirement_401k", "401(k) / Employer Retirement"),
+        ("roth_ira", "Roth IRA"),
+    ]
+
+    year = models.PositiveIntegerField()
+    account_type = models.CharField(max_length=30, choices=ACCOUNT_TYPE_CHOICES)
+    limit = models.DecimalField(max_digits=10, decimal_places=2)
+    catch_up_limit = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        help_text="Additional amount allowed for those 50+, on top of the base limit.",
+    )
+
+    class Meta:
+        unique_together = [("year", "account_type")]
+        ordering = ["-year", "account_type"]
+
+    def __str__(self):
+        return f"{self.year} {self.get_account_type_display()}: ${self.limit}"

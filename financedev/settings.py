@@ -85,7 +85,9 @@ WSGI_APPLICATION = "financedev.wsgi.application"
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
+        # Override with DJANGO_DB_PATH to point at a mounted volume (see docker-compose.yml),
+        # so the database survives container rebuilds instead of living inside the image.
+        "NAME": os.environ.get("DJANGO_DB_PATH", str(BASE_DIR / "db.sqlite3")),
     }
 }
 
@@ -125,6 +127,17 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
 STATIC_URL = "static/"
+
+# Session hardening: this app holds real financial data, so don't leave sessions open
+# indefinitely. 2-week rolling session, expires when the browser closes.
+SESSION_COOKIE_AGE = 60 * 60 * 24 * 14  # 14 days
+SESSION_EXPIRE_AT_BROWSER_CLOSE = True
+
+# Optional local-LLM assist (see budget/ai.py). Off by default — nothing here requires it.
+# Enable by setting DJANGO_OLLAMA_ENABLED=True once you have `ollama serve` running locally.
+OLLAMA_ENABLED = os.environ.get("DJANGO_OLLAMA_ENABLED", "False") == "True"
+OLLAMA_HOST = os.environ.get("DJANGO_OLLAMA_HOST", "http://localhost:11434")
+OLLAMA_MODEL = os.environ.get("DJANGO_OLLAMA_MODEL", "llama3.2")
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field

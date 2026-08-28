@@ -1,0 +1,36 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Recurring Bills — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="month-nav">
+  <a href="?month={{ prev_month }}">&larr;</a>
+  <h1>Recurring — {{ period_label }}</h1>
+  <a href="?month={{ next_month }}">&rarr;</a>
+</div>
+
+<div class="card">
+  <p class="muted">Manage the list itself in the
+    <a href="/admin/budget/recurringitem/">admin</a>. Status here just checks whether any
+    transaction landed in that category this month yet — not an exact-amount match.</p>
+  <table>
+    <tr><th>Name</th><th>Category</th><th class="num">Expected</th><th>Expected by</th><th>Status</th></tr>
+    {% for row in items %}
+    <tr>
+      <td>{{ row.item.name }}</td>
+      <td>{{ row.item.category }}</td>
+      <td class="num">${{ row.item.expected_amount|floatformat:2|intcomma }}</td>
+      <td>{{ row.expected_date }}</td>
+      <td>
+        {% if row.posted %}<span style="color: var(--good);">Posted</span>
+        {% elif row.is_overdue %}<span style="color: var(--bad);">Not yet — overdue</span>
+        {% else %}<span class="muted">Not yet posted</span>{% endif %}
+      </td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="5" class="muted">No recurring items yet — add one in the admin.</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+{% endblock %}

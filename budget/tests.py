@@ -1,4 +1,5 @@
 import io
+from datetime import date
 from decimal import Decimal
 
 from django.contrib.auth.models import User
@@ -6,7 +7,17 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .loan_payoff import simulate_payoff
-from .models import Account, Category, CategoryRule, IncomeProfile, Transaction
+from .models import (
+    Account,
+    Category,
+    CategoryRule,
+    ContributionLimit,
+    Goal,
+    IncomeProfile,
+    NetWorthSnapshot,
+    RecurringItem,
+    Transaction,
+)
 
 
 class IncomeProfileBudgetSplitTests(TestCase):
@@ -146,7 +157,7 @@ class CSVImportTests(TestCase):
             follow=True,
         )
         self.assertEqual(Transaction.objects.count(), 0)
-        self.assertContains(response, "must have")
+        self.assertContains(response, "find all the mapped columns")
 
 
 class LoanPayoffSimulationTests(TestCase):
@@ -217,3 +228,321 @@ class LoanPayoffViewTests(TestCase):
         Account.objects.create(name="Personal Loan", account_type="loan", balance=Decimal("1000"))
         response = self.client.get(reverse("budget:loan_payoff"))
         self.assertIn("Personal Loan", response.context["missing_inputs"])
+
+
+class TransferHandlingTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        self.checking = Account.objects.create(name="Checking", account_type="checking", balance=1000)
+        self.savings = Account.objects.create(name="Savings", account_type="savings", balance=500)
+        self.groceries = Category.objects.create(name="Groceries", group=Category.GROUP_NEEDS)
+
+    def test_transfer_excluded_from_actual_spend(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-05",
+            description="Move to savings", amount=Decimal("-200.00"), is_transfer=True,
+        )
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-06",
+            description="Kroger", amount=Decimal("-50.00"), is_transfer=False,
+        )
+        response = self.client.get(reverse("budget:dashboard") + "?month=2026-08")
+        needs_row = next(r for r in response.context["budget_rows"] if r["group"] == Category.GROUP_NEEDS)
+        self.assertEqual(needs_row["actual"], Decimal("50.00"))
+
+    def test_transfer_excluded_from_income(self):
+        Transaction.objects.create(
+            account=self.savings, date="2026-08-06",
+            description="From checking", amount=Decimal("200.00"), is_transfer=True,
+        )
+        response = self.client.get(reverse("budget:dashboard") + "?month=2026-08")
+        self.assertEqual(response.context["income_actual"], Decimal("0.00"))
+
+
+class TransactionEditTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        self.checking = Account.objects.create(name="Checking", account_type="checking", balance=1000)
+        self.groceries = Category.objects.create(name="Groceries", group=Category.GROUP_NEEDS)
+        self.dining = Category.objects.create(name="Dining Out", group=Category.GROUP_WANTS)
+        self.tx = Transaction.objects.create(
+            account=self.checking, date="2026-08-05", description="MYSTERY MERCHANT",
+            amount=Decimal("-25.00"),
+        )
+
+    def test_edit_updates_category_and_transfer_flag(self):
+        response = self.client.post(
+            reverse("budget:transaction_edit", args=[self.tx.pk]),
+            {"category": self.dining.id, "is_transfer": "on"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.tx.refresh_from_db()
+        self.assertEqual(self.tx.category, self.dining)
+        self.assertTrue(self.tx.is_transfer)
+
+    def test_save_as_rule_creates_category_rule(self):
+        self.client.post(
+            reverse("budget:transaction_edit", args=[self.tx.pk]),
+            {
+                "category": self.dining.id,
+                "save_as_rule": "on",
+                "rule_keyword": "MYSTERY MERCHANT",
+            },
+        )
+        rule = CategoryRule.objects.get(keyword="MYSTERY MERCHANT")
+        self.assertEqual(rule.category, self.dining)
+
+
+class NetWorthTrendTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        Account.objects.create(name="Checking", account_type="checking", balance=1000)
+
+    def test_dashboard_records_snapshot_for_current_month(self):
+        today = date.today()
+        self.client.get(reverse("budget:dashboard"))
+        snapshot = NetWorthSnapshot.objects.get(date=date(today.year, today.month, 1))
+        self.assertEqual(snapshot.net_worth, Decimal("1000.00"))
+
+    def test_dashboard_does_not_backdate_snapshot_for_past_month(self):
+        self.client.get(reverse("budget:dashboard") + "?month=2020-01")
+        self.assertFalse(NetWorthSnapshot.objects.filter(date="2020-01-01").exists())
+
+    def test_trend_page_loads(self):
+        NetWorthSnapshot.objects.create(
+            date="2026-07-01", assets_total=Decimal("900"), liabilities_total=Decimal("0"),
+            net_worth=Decimal("900"),
+        )
+        NetWorthSnapshot.objects.create(
+            date="2026-08-01", assets_total=Decimal("1000"), liabilities_total=Decimal("0"),
+            net_worth=Decimal("1000"),
+        )
+        response = self.client.get(reverse("budget:net_worth_trend"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "polyline")
+
+
+class GoalsTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        self.savings = Account.objects.create(name="HYSA", account_type="savings", balance=Decimal("1500"))
+
+    def test_goal_linked_to_account_tracks_balance(self):
+        goal = Goal.objects.create(
+            name="Emergency Fund", goal_type=Goal.GOAL_EMERGENCY_FUND,
+            target_amount=Decimal("6000"), account=self.savings,
+        )
+        self.assertEqual(goal.current_amount, Decimal("1500"))
+        self.assertEqual(goal.progress_pct, Decimal("25.0"))
+        self.assertEqual(goal.remaining, Decimal("4500"))
+
+    def test_goal_progress_caps_at_100_percent(self):
+        goal = Goal.objects.create(
+            name="Overfunded", goal_type=Goal.GOAL_SAVINGS,
+            target_amount=Decimal("1000"), manual_current_amount=Decimal("2000"),
+        )
+        self.assertEqual(goal.progress_pct, Decimal("100"))
+        self.assertEqual(goal.remaining, Decimal("0.00"))
+
+    def test_goals_page_loads(self):
+        response = self.client.get(reverse("budget:goals"))
+        self.assertEqual(response.status_code, 200)
+
+
+class RecurringStatusTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        self.checking = Account.objects.create(name="Checking", account_type="checking", balance=1000)
+        self.rent_cat = Category.objects.create(name="Housing", group=Category.GROUP_NEEDS)
+        self.recurring = RecurringItem.objects.create(
+            name="Rent", category=self.rent_cat, expected_amount=Decimal("-900"), day_of_month=1,
+        )
+
+    def test_shows_not_posted_when_no_matching_transaction(self):
+        response = self.client.get(reverse("budget:recurring_status") + "?month=2026-08")
+        row = response.context["items"][0]
+        self.assertFalse(row["posted"])
+
+    def test_shows_posted_when_matching_transaction_exists(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.rent_cat, date="2026-08-01",
+            description="Rent payment", amount=Decimal("-900"),
+        )
+        response = self.client.get(reverse("budget:recurring_status") + "?month=2026-08")
+        row = response.context["items"][0]
+        self.assertTrue(row["posted"])
+
+
+class ContributionRoomTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        self.roth = Account.objects.create(name="Roth IRA", account_type="roth_ira", balance=Decimal("3000"))
+        ContributionLimit.objects.create(
+            year=date.today().year, account_type="roth_ira",
+            limit=Decimal("7500.00"), catch_up_limit=Decimal("1100.00"),
+        )
+
+    def test_computes_remaining_room_from_ytd_contributions(self):
+        this_year = date.today().year
+        Transaction.objects.create(
+            account=self.roth, date=date(this_year, 3, 1), description="Contribution",
+            amount=Decimal("2000.00"),
+        )
+        response = self.client.get(reverse("budget:contribution_room"))
+        row = next(r for r in response.context["rows"] if "Roth" in r["label"])
+        self.assertEqual(row["contributed"], Decimal("2000.00"))
+        self.assertEqual(row["remaining"], Decimal("5500.00"))
+
+
+class GivingReportTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        self.checking = Account.objects.create(name="Checking", account_type="checking", balance=1000)
+        self.giving = Category.objects.create(name="Giving", group=Category.GROUP_GIVING, is_fixed=True)
+
+    def test_totals_giving_by_month_and_year(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.giving, date="2026-01-15",
+            description="Church", amount=Decimal("-300.00"),
+        )
+        Transaction.objects.create(
+            account=self.checking, category=self.giving, date="2026-02-15",
+            description="Church", amount=Decimal("-300.00"),
+        )
+        response = self.client.get(reverse("budget:giving_report") + "?year=2026")
+        self.assertEqual(response.context["total"], Decimal("600.00"))
+
+
+class MonthlySummaryTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        IncomeProfile.objects.create(
+            gross_pay_per_period=Decimal("3000.00"), net_pay_per_period=Decimal("2400.00"),
+            pay_frequency="biweekly",
+        )
+
+    def test_summary_page_loads_with_fallback_when_ai_disabled(self):
+        response = self.client.get(reverse("budget:monthly_summary"))
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["ai_enabled"])
+        self.assertIsNone(response.context["ai_summary"])
+        self.assertIn("summary", response.context["fallback_summary"])
+
+
+class AiModuleTests(TestCase):
+    def test_disabled_by_default_returns_none(self):
+        from budget import ai
+        self.assertFalse(ai.is_enabled())
+        self.assertIsNone(ai.categorize_with_ollama("KROGER", ["Groceries"]))
+        self.assertIsNone(ai.generate_summary_with_ollama("hello"))
+
+    def test_categorize_parses_matching_response(self):
+        from unittest.mock import patch, MagicMock
+        from django.test import override_settings
+        from budget import ai
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"response": "Groceries"}
+        mock_response.raise_for_status.return_value = None
+
+        with override_settings(OLLAMA_ENABLED=True):
+            with patch("budget.ai.requests.post", return_value=mock_response) as mock_post:
+                result = ai.categorize_with_ollama("KROGER #123", ["Groceries", "Dining Out"])
+                self.assertEqual(result, "Groceries")
+                self.assertTrue(mock_post.called)
+
+    def test_categorize_returns_none_on_request_failure(self):
+        from unittest.mock import patch
+        from django.test import override_settings
+        import requests
+        from budget import ai
+
+        with override_settings(OLLAMA_ENABLED=True):
+            with patch("budget.ai.requests.post", side_effect=requests.ConnectionError("no server")):
+                result = ai.categorize_with_ollama("KROGER #123", ["Groceries"])
+                self.assertIsNone(result)
+
+    def test_categorize_returns_none_when_response_not_in_list(self):
+        from unittest.mock import patch, MagicMock
+        from django.test import override_settings
+        from budget import ai
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"response": "NONE"}
+        mock_response.raise_for_status.return_value = None
+
+        with override_settings(OLLAMA_ENABLED=True):
+            with patch("budget.ai.requests.post", return_value=mock_response):
+                result = ai.categorize_with_ollama("???", ["Groceries", "Dining Out"])
+                self.assertIsNone(result)
+
+
+class FlexibleCSVImportTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        self.checking = Account.objects.create(name="Checking", account_type="checking", balance=1000)
+
+    def test_custom_column_names(self):
+        csv_content = (
+            "Transaction Date,Memo,Amt\n"
+            "08/01/2026,Coffee Shop,-4.50\n"
+        )
+        upload = io.BytesIO(csv_content.encode("utf-8"))
+        upload.name = "custom.csv"
+        response = self.client.post(
+            reverse("budget:import_csv"),
+            {
+                "account": self.checking.id, "csv_file": upload,
+                "date_column": "Transaction Date", "description_column": "Memo",
+                "amount_column": "Amt", "date_format": "us",
+            },
+            follow=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        tx = Transaction.objects.get(description="Coffee Shop")
+        self.assertEqual(tx.date, date(2026, 8, 1))
+        self.assertEqual(tx.amount, Decimal("-4.50"))
+
+    def test_debit_credit_split_columns(self):
+        csv_content = (
+            "date,description,debit,credit\n"
+            "2026-08-01,Rent,900.00,\n"
+            "2026-08-02,Paycheck,,2400.00\n"
+        )
+        upload = io.BytesIO(csv_content.encode("utf-8"))
+        upload.name = "splitcols.csv"
+        response = self.client.post(
+            reverse("budget:import_csv"),
+            {
+                "account": self.checking.id, "csv_file": upload,
+                "debit_column": "debit", "credit_column": "credit",
+            },
+            follow=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        rent = Transaction.objects.get(description="Rent")
+        paycheck = Transaction.objects.get(description="Paycheck")
+        self.assertEqual(rent.amount, Decimal("-900.00"))
+        self.assertEqual(paycheck.amount, Decimal("2400.00"))
+
+    def test_flip_sign_option(self):
+        csv_content = "date,description,amount\n2026-08-01,Groceries,54.32\n"
+        upload = io.BytesIO(csv_content.encode("utf-8"))
+        upload.name = "flipped.csv"
+        response = self.client.post(
+            reverse("budget:import_csv"),
+            {"account": self.checking.id, "csv_file": upload, "flip_sign": "on"},
+            follow=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        tx = Transaction.objects.get(description="Groceries")
+        self.assertEqual(tx.amount, Decimal("-54.32"))

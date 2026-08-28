@@ -17,6 +17,17 @@
 </div>
 {% endif %}
 
+{% if alerts %}
+<div class="alert-banner {% if alerts|length > 0 %}{% for a in alerts %}{% if a.over %}bad{% endif %}{% endfor %}{% endif %}">
+  <strong>Heads up</strong> — close to (or over) budget this month:
+  <ul>
+    {% for a in alerts %}
+    <li>{{ a.label }}: {{ a.pct_used|floatformat:0 }}% of planned{% if a.over %} (over){% endif %}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
 <div class="grid-2">
   <div class="card">
     <h2>Budget vs. Actual</h2>
@@ -63,6 +74,9 @@
       <tr><td>Liabilities</td><td class="num neg">-${{ liabilities_total|floatformat:2|intcomma }}</td></tr>
       <tr><td><strong>Net Worth</strong></td><td class="num"><strong>${{ net_worth|floatformat:2|intcomma }}</strong></td></tr>
     </table>
+    <p class="muted" style="margin-top:10px;">
+      <a href="{% url 'budget:net_worth_trend' %}">View trend over time →</a>
+    </p>
   </div>
 </div>
 

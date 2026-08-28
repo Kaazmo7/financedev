@@ -1,8 +1,9 @@
-# Finance Dev — MVP
+# Finance Dev
 
-A self-hosted personal finance tracker: budget vs. actual, net worth, CSV import with
-auto-categorization. Built for a single-income, post-college setup with a fixed 10% tithe
-modeled as an automatic, off-the-top deduction before the rest of the budget split.
+A self-hosted personal finance tracker: budget vs. actual, net worth trend, loan payoff
+planning, goals, recurring bills, retirement contribution room, a giving report, and CSV
+import with auto-categorization. Built for a single-income, post-college setup with a fixed
+10% tithe modeled as an automatic, off-the-top deduction before the rest of the budget split.
 
 ## Why gross, off the top, by default
 
@@ -14,15 +15,16 @@ Deuteronomy 14:22-23 both point toward giving off the full increase, before anyt
 subtracted from it, rather than off what's left over. It's one field in the admin
 (`tithe_basis`), so switch it to `net` any time — this is a setting, not a hard-coded belief.
 
-## Quickstart
+## Quickstart (local, no Docker)
 
 ```bash
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 
 python manage.py migrate
-python manage.py seed_categories     # default categories + starter auto-categorization rules
-python manage.py createsuperuser     # this becomes your login for the app AND /admin/
+python manage.py seed_categories             # default categories + starter auto-categorization rules
+python manage.py seed_contribution_limits    # verified 2026 IRS 401(k)/Roth IRA limits
+python manage.py createsuperuser             # this becomes your login for the app AND /admin/
 
 python manage.py runserver
 ```
@@ -33,15 +35,27 @@ Then visit `http://127.0.0.1:8000/` and log in. Use `/admin/` to:
 - Add an **Income Profile** (your paycheck amount, frequency, tithe %/basis, and
   needs/wants/savings split — defaults to 10% gross giving, then 50/30/20 of what's left)
 - Review/add **Category Rules** to improve CSV auto-categorization over time
+- Add **Goals** (emergency fund / savings), **Recurring Items** (expected bills), and
+  **Contribution Limits** (for future years, once the IRS announces them)
 
-Then use the app itself to:
-- **Import CSV** — upload a bank/credit union export (`date`, `description`, `amount` columns;
-  positive = money in, negative = money out) and it'll auto-categorize what it recognizes
-- **Dashboard** — planned vs. actual per budget bucket for the month, plus net worth
-- **Transactions** — full list for the month, filterable by URL (`?month=YYYY-MM`)
-- **Loan Payoff** — compares avalanche (highest APR first) vs. snowball (smallest balance
-  first) for your current loan accounts, given an extra monthly payment amount. Shows months
-  to debt-free, total interest paid, and a payoff order/date per loan for each strategy.
+Then use the app itself (Dashboard, Transactions, Import CSV, and the **Tools** menu):
+- **Dashboard** — planned vs. actual per budget bucket for the month, net worth, and a banner
+  when a category crosses 90% of its planned spend
+- **Transactions** — full list for the month; each row has an **Edit** link to recategorize,
+  flag as a transfer, and optionally save the correction as a permanent auto-categorization rule
+- **Import CSV** — upload a bank/credit union export. Defaults to `date`/`description`/`amount`
+  columns, but you can map different header names, split debit/credit columns, pick a date
+  format, or flip the sign convention if your bank's export doesn't match
+- **Loan Payoff** (Tools) — avalanche vs. snowball simulation for your loan accounts
+- **Net Worth Trend** (Tools) — a snapshot is recorded automatically each time you view the
+  current month's dashboard, charted over time
+- **Goals** (Tools) — emergency fund and named savings goals, with a suggested emergency-fund
+  target based on your trailing 3-month spending
+- **Recurring Bills** (Tools) — expected fixed items, flagged posted / not yet posted / overdue
+- **Contribution Room** (Tools) — YTD 401(k)/Roth IRA contributions vs. the IRS annual limit
+- **Giving Report** (Tools) — year-end giving total by month, for your own tax records
+- **Monthly Summary** (Tools) — a plain-language recap of the month; upgrades to an
+  AI-generated version if you enable the optional local Ollama integration (see below)
 
 ## How the budget split works
 
@@ -53,9 +67,12 @@ Then use the app itself to:
 3. Splits what's left of **net/take-home pay** into needs/wants/savings-debt by your
    percentages (defaults: 50/30/20).
 
-Categories marked `is_fixed=True` (Giving, Housing, Retirement Investing, etc.) are meant to
-represent the "happens automatically every paycheck" items — useful later if you want to build
-out actual recurring-transfer tracking.
+Categories marked `is_fixed=True` (Giving, Housing, Retirement Investing, etc.) represent the
+"happens automatically every paycheck" items.
+
+Transactions can be flagged `is_transfer=True` (via the transaction Edit page) to exclude
+money moved between your own accounts from budget/income totals, so an internal transfer
+doesn't look like real spending or income.
 
 ## How the loan payoff simulator works
 
@@ -66,33 +83,81 @@ priority-ordered target — highest APR for avalanche, smallest balance for snow
 to the next loan once one clears. It's a pure function with no Django dependency, so it's
 covered directly by unit tests independent of the view/template layer.
 
+## Optional: local-LLM assist (Ollama)
+
+`budget/ai.py` can use a locally-running [Ollama](https://ollama.com) model to (a) categorize
+transactions the keyword rules miss, and (b) write the Monthly Summary in natural language.
+Off by default, and everything degrades gracefully without it — no feature requires it, and
+your financial data never leaves your machine either way (no cloud AI calls). To enable:
+
+```bash
+ollama pull llama3.2   # or another model
+ollama serve
+export DJANGO_OLLAMA_ENABLED=True
+```
+
+## Backups / exporting your data
+
+```bash
+python manage.py export_data          # writes to ./backups by default
+python manage.py export_data --out-dir /path/to/backups
+```
+
+Writes a full-fidelity JSON dump (for backup/restore) and a `transactions.csv` (for
+spreadsheets or other tools), both timestamped. Run this on a cron/scheduled task if you're
+self-hosting somewhere long-term — the SQLite file is your only copy of your data otherwise.
+
 ## Running the tests
 
 ```bash
 python manage.py test budget -v 2
 ```
 
-15 tests cover the budget-split math (including gross vs. net tithe basis), the dashboard's
-net worth and actual-spend calculations, CSV import (including auto-categorization and
-rejecting malformed files), and the loan payoff simulator (avalanche vs. snowball ordering,
-the "avalanche never costs more interest than snowball" property, and edge cases like no
-active loans or a payment too small to ever pay off the debt).
+37 tests cover: the budget-split math (gross vs. net tithe basis), dashboard net worth and
+actual-spend calculations (including transfer exclusion and budget alerts), CSV import
+(default columns, custom column mapping, debit/credit split columns, sign-flipping, and
+rejecting malformed files), the loan payoff simulator (avalanche vs. snowball ordering, the
+"avalanche never costs more interest than snowball" property, and edge cases), transaction
+editing and rule-learning, net worth snapshot recording, goals progress math, recurring item
+status, contribution room math, the giving report, the monthly summary, and the optional
+Ollama integration (mocked — no live server needed to test it).
 
-## What's intentionally NOT here (v1 scope)
+## Deploying with Docker
+
+```bash
+cp .env.example .env   # fill in a real DJANGO_SECRET_KEY at minimum
+docker compose up --build -d
+docker compose exec web python manage.py createsuperuser
+```
+
+The compose file persists the SQLite database in a named volume (`financedev-data`, mounted
+at `/app/data`, controlled by `DJANGO_DB_PATH`) so it survives image rebuilds, and mounts
+`./backups` so `export_data` output lands on the host. Set `DJANGO_SUPERUSER_USERNAME` /
+`_EMAIL` / `_PASSWORD` in `.env` to have a superuser created automatically on first boot
+instead of running `createsuperuser` by hand.
+
+This still isn't hardened for the open internet — see below before exposing it beyond your
+own network.
+
+## Deploying somewhere other than your own laptop (without Docker)
+
+Set `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=False`, and `DJANGO_ALLOWED_HOSTS` as environment
+variables, and put a real database (Postgres) behind it instead of SQLite if it'll see
+concurrent access. SQLite is fine for single-user local/home-server use. Either way, put it
+behind a reverse proxy (nginx, Caddy) for real HTTPS if it's reachable off your own machine —
+this app holds real financial data and ships no TLS termination of its own. Session cookies
+are already scoped to a 14-day rolling expiry that clears on browser close
+(`SESSION_COOKIE_AGE` / `SESSION_EXPIRE_AT_BROWSER_CLOSE` in `settings.py`).
+
+## What's intentionally NOT here
 
 - No bank credential syncing (Plaid, etc.) — CSV import only, on purpose. Your financial data
   never leaves your own machine/server. This is a deliberate security tradeoff, not a
   limitation to "fix" later unless you decide you want it.
-- No emergency-fund goal tracking (target = N months of expenses) yet.
-- No investment account API syncing — balances are manual entry.
+- No investment account API syncing — balances/contributions are manual/CSV entry.
+- No self-employment/irregular-income handling — this build assumes one steady paycheck.
 - Single-user by design (no multi-tenant account model) — it's your own login, gated by
   Django's normal auth.
 
-These are natural v2 additions once the MVP is actually being used day to day — see the
-project's `brainstorm.md` doc for the fuller list.
-
-## Deploying somewhere other than your own laptop
-
-Set `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=False`, and `DJANGO_ALLOWED_HOSTS` as environment
-variables, and put a real database (Postgres) behind it instead of SQLite if it'll see
-concurrent access. SQLite is fine for single-user local/home-server use.
+See the project's `brainstorm.md` doc (in the Claude project this was built from) for the
+running list of ideas and what's already built vs. still open.

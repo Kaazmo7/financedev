@@ -4,10 +4,12 @@
 
 <div class="card">
   <h1>Import Transactions</h1>
-  <p class="muted">Upload a CSV export from your bank/credit union with columns
-    <code>date</code> (YYYY-MM-DD), <code>description</code>, and <code>amount</code>
-    (positive = money in, negative = money out). Rows are matched against your
-    category rules automatically where possible.</p>
+  <p class="muted">Upload a CSV export from your bank/credit union. By default this expects
+    <code>date</code>, <code>description</code>, and <code>amount</code> columns (positive =
+    money in, negative = money out) — if your bank's export uses different header names, or
+    splits amount into separate debit/credit columns, or a different date format, fill in the
+    mapping fields below to match. Rows are matched against your category rules automatically
+    where possible.</p>
   <form method="post" enctype="multipart/form-data">
     {% csrf_token %}
     {{ form.as_p }}

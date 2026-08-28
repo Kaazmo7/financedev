@@ -1,0 +1,18 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Edit Transaction — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="card" style="max-width: 480px;">
+  <h1>Edit Transaction</h1>
+  <p class="muted">{{ transaction.date }} — {{ transaction.description }} —
+    ${{ transaction.amount|floatformat:2|intcomma }}</p>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ next }}">
+    {{ form.as_p }}
+    <button class="btn" type="submit">Save</button>
+  </form>
+</div>
+
+{% endblock %}

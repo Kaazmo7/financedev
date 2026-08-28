@@ -1,0 +1,30 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Net Worth Trend — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="card">
+  <h1>Net Worth Trend</h1>
+  <p class="muted">A snapshot is recorded automatically each month you view the dashboard.</p>
+
+  {% if snapshots %}
+  <svg viewBox="0 0 600 200" style="width:100%; height:200px; margin: 14px 0;">
+    <polyline points="{{ polyline_points }}" fill="none" stroke="#5b8cff" stroke-width="2.5" />
+  </svg>
+  <table>
+    <tr><th>Month</th><th class="num">Assets</th><th class="num">Liabilities</th><th class="num">Net Worth</th></tr>
+    {% for s in snapshots reversed %}
+    <tr>
+      <td>{{ s.date|date:"F Y" }}</td>
+      <td class="num pos">${{ s.assets_total|floatformat:2|intcomma }}</td>
+      <td class="num neg">-${{ s.liabilities_total|floatformat:2|intcomma }}</td>
+      <td class="num"><strong>${{ s.net_worth|floatformat:2|intcomma }}</strong></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">No snapshots yet — visit the dashboard for the current month to record one.</p>
+  {% endif %}
+</div>
+
+{% endblock %}

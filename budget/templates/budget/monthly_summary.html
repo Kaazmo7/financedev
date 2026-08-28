@@ -1,0 +1,29 @@
+{% extends "budget/base.html" %}
+{% block title %}Monthly Summary — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="month-nav">
+  <a href="?month={{ prev_month }}">&larr;</a>
+  <h1>Summary — {{ period_label }}</h1>
+  <a href="?month={{ next_month }}">&rarr;</a>
+</div>
+
+<div class="card">
+  {% if ai_summary %}
+    <p>{{ ai_summary }}</p>
+    <p class="muted">Generated locally via Ollama.</p>
+  {% else %}
+    <p>{{ fallback_summary }}</p>
+    {% if not ai_enabled %}
+    <p class="muted">This is a plain, rule-based summary. Set
+      <code>DJANGO_OLLAMA_ENABLED=True</code> with a local
+      <a href="https://ollama.com">Ollama</a> server running to get an AI-generated version
+      instead — entirely local, nothing leaves your machine.</p>
+    {% else %}
+    <p class="muted">AI summary unavailable right now (Ollama unreachable) — showing the
+      plain-language fallback instead.</p>
+    {% endif %}
+  {% endif %}
+</div>
+
+{% endblock %}

@@ -1,0 +1,33 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Goals — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="card">
+  <h1>Goals</h1>
+  <p class="muted">Emergency fund and savings goals. Add/edit these in the
+    <a href="/admin/budget/goal/">admin</a> — link a Goal to an Account to have its progress
+    track that account's balance automatically, or leave it unlinked and update the amount
+    manually.</p>
+  <p class="muted">Suggested emergency fund target (6 months, based on your trailing 3-month
+    average Needs+Wants spending of ${{ avg_monthly_spend|floatformat:2|intcomma }}/mo):
+    <strong>${{ suggested_emergency_target_6mo|floatformat:2|intcomma }}</strong></p>
+</div>
+
+{% for goal in goals %}
+<div class="card">
+  <h2>{{ goal.name }} <span class="chip">{{ goal.get_goal_type_display }}</span></h2>
+  <div class="bar-track" style="margin-bottom:10px;">
+    <div class="bar-fill {% if goal.progress_pct >= 100 %}over{% endif %}"
+         style="width: {{ goal.progress_pct|floatformat:0 }}%;"></div>
+  </div>
+  <p>${{ goal.current_amount|floatformat:2|intcomma }} of ${{ goal.target_amount|floatformat:2|intcomma }}
+    ({{ goal.progress_pct|floatformat:0 }}%) — ${{ goal.remaining|floatformat:2|intcomma }} to go
+    {% if goal.target_date %}, target date {{ goal.target_date }}{% endif %}</p>
+</div>
+{% empty %}
+<div class="card"><p class="muted">No goals yet — add one in the
+  <a href="/admin/budget/goal/add/">admin</a>.</p></div>
+{% endfor %}
+
+{% endblock %}

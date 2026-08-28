@@ -1,17 +1,28 @@
 import csv
 import io
 from calendar import monthrange
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db.models import Sum
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
 
-from .forms import CSVImportForm, LoanPayoffForm
+from . import ai
+from .forms import CSVImportForm, LoanPayoffForm, TransactionEditForm
 from .loan_payoff import simulate_payoff
-from .models import Account, Category, IncomeProfile, Transaction
+from .models import (
+    Account,
+    Category,
+    CategoryRule,
+    ContributionLimit,
+    Goal,
+    IncomeProfile,
+    NetWorthSnapshot,
+    RecurringItem,
+    Transaction,
+)
 
 GROUP_ORDER = [
     Category.GROUP_GIVING,
@@ -20,6 +31,7 @@ GROUP_ORDER = [
     Category.GROUP_SAVINGS_DEBT,
 ]
 GROUP_LABELS = dict(Category.GROUP_CHOICES)
+ALERT_THRESHOLD_PCT = Decimal("90")
 
 
 def _parse_month(request):
@@ -34,11 +46,38 @@ def _parse_month(request):
     return date(today.year, today.month, 1)
 
 
+def _shift_month(d: date, delta: int) -> str:
+    month = d.month - 1 + delta
+    year = d.year + month // 12
+    month = month % 12 + 1
+    return f"{year:04d}-{month:02d}"
+
+
+def _add_months(d: date, months: int) -> date:
+    month_index = d.month - 1 + months
+    year = d.year + month_index // 12
+    month = month_index % 12 + 1
+    last_day = monthrange(year, month)[1]
+    return date(year, month, min(d.day, last_day))
+
+
+def _month_bounds(period_start: date):
+    last_day = monthrange(period_start.year, period_start.month)[1]
+    return period_start, date(period_start.year, period_start.month, last_day)
+
+
+def _net_worth_now():
+    accounts = Account.objects.all()
+    assets_total = sum((a.balance for a in accounts if not a.is_liability), Decimal("0.00"))
+    liabilities_total = sum((a.balance for a in accounts if a.is_liability), Decimal("0.00"))
+    net_worth = assets_total - liabilities_total
+    return accounts, assets_total, liabilities_total, net_worth
+
+
 @login_required
 def dashboard(request):
     period_start = _parse_month(request)
-    last_day = monthrange(period_start.year, period_start.month)[1]
-    period_end = date(period_start.year, period_start.month, last_day)
+    period_start, period_end = _month_bounds(period_start)
 
     income_profile = IncomeProfile.objects.filter(is_active=True).first()
 
@@ -52,6 +91,7 @@ def dashboard(request):
             date__lte=period_end,
             amount__lt=0,
             category__isnull=False,
+            is_transfer=False,
         )
         .exclude(category__group=Category.GROUP_INCOME)
         .values("category__group")
@@ -60,6 +100,7 @@ def dashboard(request):
     actual = {row["category__group"]: -row["total"] for row in actual_rows}
 
     budget_rows = []
+    alerts = []
     for group in GROUP_ORDER:
         planned_amt = planned.get(group, Decimal("0.00"))
         actual_amt = actual.get(group, Decimal("0.00"))
@@ -77,18 +118,36 @@ def dashboard(request):
                 "pct_used": pct_used,
             }
         )
+        if planned_amt > 0 and pct_used >= ALERT_THRESHOLD_PCT:
+            alerts.append(
+                {
+                    "label": GROUP_LABELS[group],
+                    "pct_used": pct_used,
+                    "over": pct_used >= 100,
+                }
+            )
 
     income_actual = (
         Transaction.objects.filter(
-            date__gte=period_start, date__lte=period_end, amount__gt=0
+            date__gte=period_start, date__lte=period_end, amount__gt=0, is_transfer=False
         ).aggregate(total=Sum("amount"))["total"]
         or Decimal("0.00")
     )
 
-    accounts = Account.objects.all()
-    assets_total = sum((a.balance for a in accounts if not a.is_liability), Decimal("0.00"))
-    liabilities_total = sum((a.balance for a in accounts if a.is_liability), Decimal("0.00"))
-    net_worth = assets_total - liabilities_total
+    accounts, assets_total, liabilities_total, net_worth = _net_worth_now()
+
+    # Auto-record a net worth snapshot for the current calendar month only — browsing to a
+    # past month shouldn't backdate a snapshot using today's live balances.
+    today = date.today()
+    if period_start == date(today.year, today.month, 1):
+        NetWorthSnapshot.objects.update_or_create(
+            date=period_start,
+            defaults={
+                "assets_total": assets_total,
+                "liabilities_total": liabilities_total,
+                "net_worth": net_worth,
+            },
+        )
 
     recent_transactions = Transaction.objects.select_related("account", "category").filter(
         date__gte=period_start, date__lte=period_end
@@ -101,6 +160,7 @@ def dashboard(request):
         "next_month": _shift_month(period_start, 1),
         "income_profile": income_profile,
         "budget_rows": budget_rows,
+        "alerts": alerts,
         "income_actual": income_actual,
         "accounts": accounts,
         "assets_total": assets_total,
@@ -109,21 +169,6 @@ def dashboard(request):
         "recent_transactions": recent_transactions,
     }
     return render(request, "budget/dashboard.html", context)
-
-
-def _shift_month(d: date, delta: int) -> str:
-    month = d.month - 1 + delta
-    year = d.year + month // 12
-    month = month % 12 + 1
-    return f"{year:04d}-{month:02d}"
-
-
-def _add_months(d: date, months: int) -> date:
-    month_index = d.month - 1 + months
-    year = d.year + month_index // 12
-    month = month_index % 12 + 1
-    last_day = monthrange(year, month)[1]
-    return date(year, month, min(d.day, last_day))
 
 
 @login_required
@@ -177,8 +222,7 @@ def loan_payoff(request):
 @login_required
 def transactions_list(request):
     period_start = _parse_month(request)
-    last_day = monthrange(period_start.year, period_start.month)[1]
-    period_end = date(period_start.year, period_start.month, last_day)
+    period_start, period_end = _month_bounds(period_start)
 
     transactions = Transaction.objects.select_related("account", "category").filter(
         date__gte=period_start, date__lte=period_end
@@ -193,14 +237,84 @@ def transactions_list(request):
     return render(request, "budget/transactions_list.html", context)
 
 
-def _auto_categorize(description: str):
-    from .models import CategoryRule
+@login_required
+def transaction_edit(request, pk):
+    transaction = get_object_or_404(Transaction, pk=pk)
 
+    if request.method == "POST":
+        form = TransactionEditForm(request.POST)
+        if form.is_valid():
+            transaction.category = form.cleaned_data["category"]
+            transaction.is_transfer = form.cleaned_data["is_transfer"]
+            transaction.save()
+
+            if form.cleaned_data["save_as_rule"] and transaction.category:
+                keyword = (form.cleaned_data["rule_keyword"] or transaction.description).strip()
+                if keyword:
+                    CategoryRule.objects.get_or_create(
+                        keyword=keyword, defaults={"category": transaction.category}
+                    )
+                    messages.success(request, f"Saved a rule: '{keyword}' → {transaction.category}.")
+
+            messages.success(request, "Transaction updated.")
+            next_url = request.POST.get("next") or "budget:transactions_list"
+            if next_url.startswith("/"):
+                return redirect(next_url)
+            return redirect(next_url)
+    else:
+        form = TransactionEditForm(
+            initial={
+                "category": transaction.category_id,
+                "is_transfer": transaction.is_transfer,
+                "rule_keyword": transaction.description,
+            }
+        )
+
+    return render(
+        request, "budget/transaction_edit.html",
+        {"form": form, "transaction": transaction, "next": request.GET.get("next", "")},
+    )
+
+
+def _auto_categorize(description: str):
     desc_upper = description.upper()
     for rule in CategoryRule.objects.select_related("category").order_by("-priority"):
         if rule.keyword.upper() in desc_upper:
             return rule.category
+
+    if ai.is_enabled():
+        category_names = list(Category.objects.values_list("name", flat=True))
+        matched_name = ai.categorize_with_ollama(description, category_names)
+        if matched_name:
+            return Category.objects.filter(name=matched_name).first()
+
     return None
+
+
+def _parse_csv_date(raw: str, date_format: str) -> date:
+    raw = raw.strip()
+    if date_format == "iso":
+        return date.fromisoformat(raw)
+    if date_format == "us":
+        month, day, year = raw.split("/")
+        return date(int(year), int(month), int(day))
+    if date_format == "us_short":
+        month, day, year = raw.split("/")
+        year_int = int(year)
+        year_int += 2000 if year_int < 100 else 0
+        return date(year_int, int(month), int(day))
+
+    # auto-detect
+    for fmt_name in ("iso", "us", "us_short"):
+        try:
+            return _parse_csv_date(raw, fmt_name)
+        except (ValueError, IndexError):
+            continue
+    raise ValueError(f"Unrecognized date format: {raw!r}")
+
+
+def _parse_money(raw: str) -> Decimal:
+    return Decimal(raw.replace(",", "").replace("$", "").strip())
 
 
 @login_required
@@ -210,16 +324,35 @@ def import_csv(request):
         if form.is_valid():
             account = form.cleaned_data["account"]
             uploaded = form.cleaned_data["csv_file"]
+            date_col = (form.cleaned_data.get("date_column") or "date").strip().lower()
+            desc_col = (form.cleaned_data.get("description_column") or "description").strip().lower()
+            amount_col = (form.cleaned_data.get("amount_column") or "").strip().lower()
+            debit_col = (form.cleaned_data.get("debit_column") or "").strip().lower()
+            credit_col = (form.cleaned_data.get("credit_column") or "").strip().lower()
+            date_format = form.cleaned_data.get("date_format") or "auto"
+            flip_sign = form.cleaned_data.get("flip_sign")
+
+            using_debit_credit = bool(debit_col or credit_col)
+            if not using_debit_credit and not amount_col:
+                amount_col = "amount"
+
             decoded = io.TextIOWrapper(uploaded.file, encoding="utf-8-sig")
             reader = csv.DictReader(decoded)
-
             fieldnames = [f.strip().lower() for f in (reader.fieldnames or [])]
-            required = {"date", "description", "amount"}
+
+            required = {date_col, desc_col}
+            if using_debit_credit:
+                required |= {c for c in (debit_col, credit_col) if c}
+            else:
+                required.add(amount_col)
+
             if not required.issubset(set(fieldnames)):
                 messages.error(
                     request,
-                    "CSV must have 'date', 'description', and 'amount' columns "
-                    f"(found: {', '.join(reader.fieldnames or [])}).",
+                    "Couldn't find all the mapped columns in this file. Looking for: "
+                    f"{', '.join(sorted(required))}. Found in the file: "
+                    f"{', '.join(reader.fieldnames or [])}. Fill in the column mapping "
+                    "fields to match your file's actual headers.",
                 )
                 return redirect("budget:import_csv")
 
@@ -227,13 +360,20 @@ def import_csv(request):
             for raw_row in reader:
                 row = {k.strip().lower(): (v or "").strip() for k, v in raw_row.items()}
                 try:
-                    tx_date = date.fromisoformat(row["date"])
-                    amount = Decimal(row["amount"].replace(",", "").replace("$", ""))
-                except (ValueError, InvalidOperation, KeyError):
+                    tx_date = _parse_csv_date(row[date_col], date_format)
+                    if using_debit_credit:
+                        debit = _parse_money(row[debit_col]) if debit_col and row.get(debit_col) else Decimal("0")
+                        credit = _parse_money(row[credit_col]) if credit_col and row.get(credit_col) else Decimal("0")
+                        amount = credit - abs(debit)
+                    else:
+                        amount = _parse_money(row[amount_col])
+                        if flip_sign:
+                            amount = -amount
+                except (ValueError, InvalidOperation, KeyError, IndexError):
                     skipped += 1
                     continue
 
-                description = row.get("description", "")[:255]
+                description = row.get(desc_col, "")[:255]
                 category = _auto_categorize(description)
                 if category:
                     auto_categorized += 1
@@ -258,3 +398,220 @@ def import_csv(request):
         form = CSVImportForm()
 
     return render(request, "budget/import_csv.html", {"form": form})
+
+
+@login_required
+def net_worth_trend(request):
+    snapshots = list(NetWorthSnapshot.objects.order_by("date"))
+
+    points = []
+    if snapshots:
+        values = [s.net_worth for s in snapshots]
+        lo, hi = min(values), max(values)
+        span = (hi - lo) or Decimal("1")
+        chart_w, chart_h, pad = 600, 200, 10
+        n = len(snapshots)
+        for i, s in enumerate(snapshots):
+            x = pad if n == 1 else pad + (chart_w - 2 * pad) * i / (n - 1)
+            y = chart_h - pad - (chart_h - 2 * pad) * float((s.net_worth - lo) / span)
+            points.append(f"{x:.1f},{y:.1f}")
+
+    context = {
+        "snapshots": snapshots,
+        "polyline_points": " ".join(points),
+    }
+    return render(request, "budget/net_worth_trend.html", context)
+
+
+@login_required
+def goals(request):
+    goal_list = Goal.objects.select_related("account").all()
+
+    # Suggested emergency-fund target: trailing 3-month average of Needs+Wants actual spend,
+    # times a configurable number of months (default 6). This is a suggestion only — the
+    # Goal's actual target_amount is set explicitly by the user (in the admin).
+    today = date.today()
+    three_months_ago = _add_months(date(today.year, today.month, 1), -3)
+    trailing_spend = (
+        Transaction.objects.filter(
+            date__gte=three_months_ago,
+            date__lt=date(today.year, today.month, 1),
+            amount__lt=0,
+            is_transfer=False,
+            category__group__in=[Category.GROUP_NEEDS, Category.GROUP_WANTS],
+        ).aggregate(total=Sum("amount"))["total"]
+        or Decimal("0.00")
+    )
+    avg_monthly_spend = (-trailing_spend / Decimal("3")).quantize(Decimal("0.01"))
+    suggested_emergency_target_6mo = (avg_monthly_spend * 6).quantize(Decimal("0.01"))
+
+    context = {
+        "goals": goal_list,
+        "avg_monthly_spend": avg_monthly_spend,
+        "suggested_emergency_target_6mo": suggested_emergency_target_6mo,
+    }
+    return render(request, "budget/goals.html", context)
+
+
+@login_required
+def recurring_status(request):
+    period_start = _parse_month(request)
+    period_start, period_end = _month_bounds(period_start)
+    today = date.today()
+
+    items = []
+    for item in RecurringItem.objects.filter(is_active=True).select_related("category"):
+        posted = Transaction.objects.filter(
+            category=item.category, date__gte=period_start, date__lte=period_end, is_transfer=False
+        ).exists()
+        last_day = monthrange(period_start.year, period_start.month)[1]
+        expected_date = date(period_start.year, period_start.month, min(item.day_of_month, last_day))
+        items.append(
+            {
+                "item": item,
+                "posted": posted,
+                "expected_date": expected_date,
+                "is_overdue": (not posted) and period_start.month == today.month
+                and period_start.year == today.year and expected_date < today,
+            }
+        )
+
+    context = {
+        "items": items,
+        "period_start": period_start,
+        "period_label": period_start.strftime("%B %Y"),
+        "prev_month": _shift_month(period_start, -1),
+        "next_month": _shift_month(period_start, 1),
+    }
+    return render(request, "budget/recurring_status.html", context)
+
+
+@login_required
+def contribution_room(request):
+    today = date.today()
+    year_start = date(today.year, 1, 1)
+    year_end = date(today.year, 12, 31)
+
+    rows = []
+    for account_type, type_label in Account.ACCOUNT_TYPES:
+        if account_type not in ("retirement_401k", "roth_ira"):
+            continue
+        accounts = Account.objects.filter(account_type=account_type)
+        if not accounts.exists():
+            continue
+
+        contributed = (
+            Transaction.objects.filter(
+                account__in=accounts, date__gte=year_start, date__lte=year_end, amount__gt=0
+            ).aggregate(total=Sum("amount"))["total"]
+            or Decimal("0.00")
+        )
+        limit_row = ContributionLimit.objects.filter(year=today.year, account_type=account_type).first()
+
+        rows.append(
+            {
+                "label": type_label,
+                "accounts": accounts,
+                "contributed": contributed,
+                "limit": limit_row.limit if limit_row else None,
+                "catch_up_limit": limit_row.catch_up_limit if limit_row else None,
+                "remaining": (limit_row.limit - contributed) if limit_row else None,
+                "pct_used": (contributed / limit_row.limit * 100) if limit_row and limit_row.limit else None,
+            }
+        )
+
+    context = {"rows": rows, "year": today.year}
+    return render(request, "budget/contribution_room.html", context)
+
+
+@login_required
+def giving_report(request):
+    try:
+        year = int(request.GET.get("year", date.today().year))
+    except ValueError:
+        year = date.today().year
+
+    year_start = date(year, 1, 1)
+    year_end = date(year, 12, 31)
+
+    monthly = (
+        Transaction.objects.filter(
+            date__gte=year_start, date__lte=year_end, amount__lt=0, is_transfer=False,
+            category__group=Category.GROUP_GIVING,
+        )
+        .values("date__month")
+        .annotate(total=Sum("amount"))
+        .order_by("date__month")
+    )
+    by_month = {row["date__month"]: -row["total"] for row in monthly}
+    rows = [
+        {"month": m, "label": date(year, m, 1).strftime("%B"), "amount": by_month.get(m, Decimal("0.00"))}
+        for m in range(1, 13)
+    ]
+    total = sum((r["amount"] for r in rows), Decimal("0.00"))
+
+    context = {"year": year, "rows": rows, "total": total}
+    return render(request, "budget/giving_report.html", context)
+
+
+@login_required
+def monthly_summary(request):
+    period_start = _parse_month(request)
+    period_start, period_end = _month_bounds(period_start)
+
+    income_profile = IncomeProfile.objects.filter(is_active=True).first()
+    planned = income_profile.budget_split() if income_profile else {}
+
+    actual_rows = (
+        Transaction.objects.filter(
+            date__gte=period_start, date__lte=period_end, amount__lt=0,
+            category__isnull=False, is_transfer=False,
+        )
+        .exclude(category__group=Category.GROUP_INCOME)
+        .values("category__group")
+        .annotate(total=Sum("amount"))
+    )
+    actual = {row["category__group"]: -row["total"] for row in actual_rows}
+
+    _, _, _, net_worth = _net_worth_now()
+    prev_snapshot = NetWorthSnapshot.objects.filter(date__lt=period_start).order_by("-date").first()
+    net_worth_change = (net_worth - prev_snapshot.net_worth) if prev_snapshot else None
+
+    ai_summary = None
+    if ai.is_enabled():
+        facts = "\n".join(
+            f"- {GROUP_LABELS[g]}: planned ${planned.get(g, 0)}, actual ${actual.get(g, 0)}"
+            for g in GROUP_ORDER
+        )
+        prompt = (
+            f"Write a short (3-4 sentence), encouraging, plain-language summary of this "
+            f"person's {period_start.strftime('%B %Y')} budget. Facts:\n{facts}\n"
+            f"Current net worth: ${net_worth}."
+        )
+        ai_summary = ai.generate_summary_with_ollama(prompt)
+
+    # Deterministic fallback summary — always available, no AI required.
+    lines = [f"{period_start.strftime('%B %Y')} summary:"]
+    for group in GROUP_ORDER:
+        planned_amt = planned.get(group, Decimal("0.00"))
+        actual_amt = actual.get(group, Decimal("0.00"))
+        if not planned_amt:
+            continue
+        pct = (actual_amt / planned_amt * 100).quantize(Decimal("1"))
+        status = "over" if pct > 100 else "on track" if pct >= 70 else "well under"
+        lines.append(f"{GROUP_LABELS[group]}: ${actual_amt} of ${planned_amt} planned ({pct}%, {status}).")
+    lines.append(f"Net worth is currently ${net_worth}"
+                 + (f", {'up' if net_worth_change >= 0 else 'down'} ${abs(net_worth_change)} from last recorded month."
+                    if net_worth_change is not None else "."))
+    fallback_summary = " ".join(lines)
+
+    context = {
+        "period_start": period_start,
+        "period_label": period_start.strftime("%B %Y"),
+        "prev_month": _shift_month(period_start, -1),
+        "next_month": _shift_month(period_start, 1),
+        "ai_summary": ai_summary,
+        "fallback_summary": fallback_summary,
+        "ai_enabled": ai.is_enabled(),
+    }
+    return render(request, "budget/monthly_summary.html", context)
