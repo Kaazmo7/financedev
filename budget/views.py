@@ -9,7 +9,8 @@ from django.contrib.auth.decorators import login_required
 from django.db.models import Sum
 from django.shortcuts import redirect, render
 
-from .forms import CSVImportForm
+from .forms import CSVImportForm, LoanPayoffForm
+from .loan_payoff import simulate_payoff
 from .models import Account, Category, IncomeProfile, Transaction
 
 GROUP_ORDER = [
@@ -115,6 +116,62 @@ def _shift_month(d: date, delta: int) -> str:
     year = d.year + month // 12
     month = month % 12 + 1
     return f"{year:04d}-{month:02d}"
+
+
+def _add_months(d: date, months: int) -> date:
+    month_index = d.month - 1 + months
+    year = d.year + month_index // 12
+    month = month_index % 12 + 1
+    last_day = monthrange(year, month)[1]
+    return date(year, month, min(d.day, last_day))
+
+
+@login_required
+def loan_payoff(request):
+    form = LoanPayoffForm(request.GET or None)
+    extra_payment = Decimal("0")
+    if form.is_valid() and form.cleaned_data.get("extra_monthly_payment") is not None:
+        extra_payment = form.cleaned_data["extra_monthly_payment"]
+
+    loan_accounts = Account.objects.filter(account_type="loan", balance__gt=0)
+    loans = [
+        {
+            "name": a.name,
+            "balance": a.balance,
+            "apr": a.interest_rate,
+            "min_payment": a.minimum_payment,
+        }
+        for a in loan_accounts
+    ]
+
+    missing_inputs = [
+        a.name for a in loan_accounts if a.interest_rate is None or a.minimum_payment is None
+    ]
+
+    today = date.today()
+    results = {}
+    for strategy in ("avalanche", "snowball"):
+        sim = simulate_payoff(loans, extra_payment, strategy)
+        sim["debt_free_date"] = _add_months(today, sim["total_months"]) if sim["total_months"] else None
+        sim["payoff_order"] = [
+            (name, month, _add_months(today, month)) for name, month in sim["payoff_order"]
+        ]
+        results[strategy] = sim
+
+    interest_saved = results["snowball"]["total_interest"] - results["avalanche"]["total_interest"]
+    months_saved = results["snowball"]["total_months"] - results["avalanche"]["total_months"]
+
+    context = {
+        "form": form,
+        "extra_payment": extra_payment,
+        "loan_accounts": loan_accounts,
+        "missing_inputs": missing_inputs,
+        "avalanche": results["avalanche"],
+        "snowball": results["snowball"],
+        "interest_saved": interest_saved,
+        "months_saved": months_saved,
+    }
+    return render(request, "budget/loan_payoff.html", context)
 
 
 @login_required

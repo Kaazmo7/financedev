@@ -5,6 +5,7 @@ from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
 
+from .loan_payoff import simulate_payoff
 from .models import Account, Category, CategoryRule, IncomeProfile, Transaction
 
 
@@ -146,3 +147,73 @@ class CSVImportTests(TestCase):
         )
         self.assertEqual(Transaction.objects.count(), 0)
         self.assertContains(response, "must have")
+
+
+class LoanPayoffSimulationTests(TestCase):
+    def test_avalanche_prioritizes_higher_interest_rate(self):
+        loans = [
+            {"name": "Low APR", "balance": Decimal("2000"), "apr": Decimal("3"), "min_payment": Decimal("50")},
+            {"name": "High APR", "balance": Decimal("2000"), "apr": Decimal("20"), "min_payment": Decimal("50")},
+        ]
+        result = simulate_payoff(loans, Decimal("200"), "avalanche")
+        first_paid = min(result["payoff_order"], key=lambda p: p[1])
+        self.assertEqual(first_paid[0], "High APR")
+
+    def test_snowball_prioritizes_smaller_balance(self):
+        loans = [
+            {"name": "Big Balance", "balance": Decimal("5000"), "apr": Decimal("10"), "min_payment": Decimal("50")},
+            {"name": "Small Balance", "balance": Decimal("500"), "apr": Decimal("10"), "min_payment": Decimal("25")},
+        ]
+        result = simulate_payoff(loans, Decimal("200"), "snowball")
+        first_paid = min(result["payoff_order"], key=lambda p: p[1])
+        self.assertEqual(first_paid[0], "Small Balance")
+
+    def test_avalanche_never_pays_more_total_interest_than_snowball(self):
+        # Classic property: avalanche is interest-optimal, so its total interest should be
+        # less than or equal to snowball's for the same set of loans/extra payment.
+        loans = [
+            {"name": "Credit Card", "balance": Decimal("4000"), "apr": Decimal("22"), "min_payment": Decimal("80")},
+            {"name": "Car Loan", "balance": Decimal("9000"), "apr": Decimal("6"), "min_payment": Decimal("220")},
+            {"name": "Student Loan", "balance": Decimal("15000"), "apr": Decimal("5"), "min_payment": Decimal("150")},
+        ]
+        avalanche = simulate_payoff(loans, Decimal("300"), "avalanche")
+        snowball = simulate_payoff(loans, Decimal("300"), "snowball")
+        self.assertLessEqual(avalanche["total_interest"], snowball["total_interest"])
+
+    def test_no_active_loans_returns_zero_result(self):
+        result = simulate_payoff([{"name": "Paid Off", "balance": Decimal("0"), "apr": Decimal("5"), "min_payment": Decimal("50")}], Decimal("0"), "avalanche")
+        self.assertEqual(result["total_months"], 0)
+        self.assertEqual(result["payoff_order"], [])
+
+    def test_insufficient_payment_hits_max_months(self):
+        # Minimum payment doesn't even cover monthly interest, and no extra payment offered.
+        loans = [{"name": "Runaway", "balance": Decimal("10000"), "apr": Decimal("30"), "min_payment": Decimal("5")}]
+        result = simulate_payoff(loans, Decimal("0"), "avalanche", max_months=24)
+        self.assertTrue(result["hit_max_months"])
+
+
+class LoanPayoffViewTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        Account.objects.create(
+            name="Student Loan", account_type="loan", balance=Decimal("15000"),
+            interest_rate=Decimal("5.5"), minimum_payment=Decimal("150"),
+        )
+        Account.objects.create(
+            name="Credit Card", account_type="loan", balance=Decimal("3000"),
+            interest_rate=Decimal("21"), minimum_payment=Decimal("75"),
+        )
+
+    def test_page_loads_with_both_strategies(self):
+        response = self.client.get(reverse("budget:loan_payoff"), {"extra_monthly_payment": "200"})
+        self.assertEqual(response.status_code, 200)
+        self.assertGreater(response.context["avalanche"]["total_months"], 0)
+        self.assertGreater(response.context["snowball"]["total_months"], 0)
+        self.assertContains(response, "Avalanche")
+        self.assertContains(response, "Snowball")
+
+    def test_flags_missing_rate_or_minimum(self):
+        Account.objects.create(name="Personal Loan", account_type="loan", balance=Decimal("1000"))
+        response = self.client.get(reverse("budget:loan_payoff"))
+        self.assertIn("Personal Loan", response.context["missing_inputs"])

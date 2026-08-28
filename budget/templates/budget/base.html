@@ -62,6 +62,7 @@
     <a href="{% url 'budget:dashboard' %}">Dashboard</a>
     <a href="{% url 'budget:transactions_list' %}">Transactions</a>
     <a href="{% url 'budget:import_csv' %}">Import CSV</a>
+    <a href="{% url 'budget:loan_payoff' %}">Loan Payoff</a>
     <a href="/admin/">Admin</a>
     {% if user.is_authenticated %}<a href="{% url 'logout' %}">Log out</a>{% endif %}
   </nav>
