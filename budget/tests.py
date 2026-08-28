@@ -610,3 +610,159 @@ class FlexibleCSVImportTests(TestCase):
         self.assertEqual(response.status_code, 200)
         tx = Transaction.objects.get(description="Groceries")
         self.assertEqual(tx.amount, Decimal("-54.32"))
+
+
+class CategoryBudgetTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        self.checking = Account.objects.create(name="Checking", account_type="checking", balance=1000)
+        self.groceries = Category.objects.create(
+            name="Groceries", group=Category.GROUP_NEEDS, monthly_budget=Decimal("400.00")
+        )
+        self.dining = Category.objects.create(name="Dining Out", group=Category.GROUP_WANTS)
+
+    def test_category_with_budget_appears_on_dashboard(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-05",
+            description="Kroger", amount=Decimal("-120.00"),
+        )
+        response = self.client.get(reverse("budget:dashboard") + "?month=2026-08")
+        rows = response.context["category_budget_rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["name"], "Groceries")
+        self.assertEqual(rows[0]["actual"], Decimal("120.00"))
+        self.assertEqual(rows[0]["planned"], Decimal("400.00"))
+
+    def test_category_without_budget_not_included(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.dining, date="2026-08-05",
+            description="Restaurant", amount=Decimal("-30.00"),
+        )
+        response = self.client.get(reverse("budget:dashboard") + "?month=2026-08")
+        names = [r["name"] for r in response.context["category_budget_rows"]]
+        self.assertNotIn("Dining Out", names)
+
+    def test_category_alert_fires_at_90_percent(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-05",
+            description="Big shop", amount=Decimal("-380.00"),
+        )
+        response = self.client.get(reverse("budget:dashboard") + "?month=2026-08")
+        alert_labels = [a["label"] for a in response.context["alerts"]]
+        self.assertIn("Groceries", alert_labels)
+
+
+class TransactionSearchTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        self.checking = Account.objects.create(name="Checking", account_type="checking", balance=1000)
+        self.shopping = Category.objects.create(name="Shopping", group=Category.GROUP_WANTS)
+        self.groceries = Category.objects.create(name="Groceries", group=Category.GROUP_NEEDS)
+        Transaction.objects.create(
+            account=self.checking, category=self.shopping, date="2026-03-01",
+            description="AMAZON.COM ORDER", amount=Decimal("-30.00"),
+        )
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-01",
+            description="KROGER", amount=Decimal("-50.00"),
+        )
+
+    def test_search_finds_transaction_outside_current_month(self):
+        response = self.client.get(reverse("budget:transactions_list"), {"q": "amazon"})
+        self.assertTrue(response.context["search_mode"])
+        descriptions = [tx.description for tx in response.context["transactions"]]
+        self.assertIn("AMAZON.COM ORDER", descriptions)
+        self.assertNotIn("KROGER", descriptions)
+
+    def test_category_filter_narrows_results(self):
+        response = self.client.get(
+            reverse("budget:transactions_list"),
+            {"month": "2026-08", "category": self.groceries.id},
+        )
+        self.assertFalse(response.context["search_mode"])
+        descriptions = [tx.description for tx in response.context["transactions"]]
+        self.assertEqual(descriptions, ["KROGER"])
+
+    def test_category_filter_combines_with_search(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.shopping, date="2026-03-15",
+            description="AMAZON BOOKS", amount=Decimal("-12.00"),
+        )
+        response = self.client.get(
+            reverse("budget:transactions_list"), {"q": "amazon", "category": self.groceries.id}
+        )
+        self.assertTrue(response.context["search_mode"])
+        self.assertEqual(list(response.context["transactions"]), [])
+
+    def test_no_query_defaults_to_month_scoped(self):
+        response = self.client.get(reverse("budget:transactions_list") + "?month=2026-08")
+        self.assertFalse(response.context["search_mode"])
+        descriptions = [tx.description for tx in response.context["transactions"]]
+        self.assertEqual(descriptions, ["KROGER"])
+
+
+class IncomeHistoryTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        self.old_profile = IncomeProfile.objects.create(
+            label="First job", effective_date=date(2025, 1, 1),
+            gross_pay_per_period=Decimal("2000.00"), pay_frequency="biweekly",
+        )
+        self.new_profile = IncomeProfile.objects.create(
+            label="After raise", effective_date=date(2026, 6, 1),
+            gross_pay_per_period=Decimal("3000.00"), pay_frequency="biweekly",
+        )
+
+    def test_dashboard_uses_profile_in_effect_for_past_month(self):
+        response = self.client.get(reverse("budget:dashboard") + "?month=2026-03")
+        self.assertEqual(response.context["income_profile"], self.old_profile)
+
+    def test_dashboard_uses_newer_profile_after_its_effective_date(self):
+        response = self.client.get(reverse("budget:dashboard") + "?month=2026-07")
+        self.assertEqual(response.context["income_profile"], self.new_profile)
+
+    def test_dashboard_uses_no_profile_before_any_effective_date(self):
+        response = self.client.get(reverse("budget:dashboard") + "?month=2024-01")
+        self.assertIsNone(response.context["income_profile"])
+
+    def test_income_history_page_lists_both_profiles(self):
+        response = self.client.get(reverse("budget:income_history"))
+        self.assertEqual(response.status_code, 200)
+        labels = [r["profile"].label for r in response.context["rows"]]
+        self.assertIn("First job", labels)
+        self.assertIn("After raise", labels)
+
+    def test_inactive_profile_excluded_from_selection(self):
+        self.new_profile.is_active = False
+        self.new_profile.save()
+        response = self.client.get(reverse("budget:dashboard") + "?month=2026-07")
+        self.assertEqual(response.context["income_profile"], self.old_profile)
+
+
+class SpendingTrendsTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("tester", password="pw12345!")
+        self.client.login(username="tester", password="pw12345!")
+        self.checking = Account.objects.create(name="Checking", account_type="checking", balance=1000)
+        self.groceries = Category.objects.create(name="Groceries", group=Category.GROUP_NEEDS)
+
+    def test_page_loads_with_chart_series_for_all_groups(self):
+        response = self.client.get(reverse("budget:spending_trends"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.context["chart_series"]), 4)
+        self.assertEqual(len(response.context["month_labels"]), 6)
+
+    def test_category_table_includes_recent_spend(self):
+        today = date.today()
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date=today,
+            description="Kroger", amount=Decimal("-75.00"),
+        )
+        response = self.client.get(reverse("budget:spending_trends"))
+        names = [row["name"] for row in response.context["category_table"]]
+        self.assertIn("Groceries", names)
+        groceries_row = next(r for r in response.context["category_table"] if r["name"] == "Groceries")
+        self.assertEqual(sum(groceries_row["month_values"]), Decimal("75.00"))

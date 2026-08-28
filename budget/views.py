@@ -32,6 +32,8 @@ GROUP_ORDER = [
 ]
 GROUP_LABELS = dict(Category.GROUP_CHOICES)
 ALERT_THRESHOLD_PCT = Decimal("90")
+TRANSACTION_SEARCH_LIMIT = 300
+SPENDING_TREND_MONTHS = 6
 
 
 def _parse_month(request):
@@ -74,12 +76,23 @@ def _net_worth_now():
     return accounts, assets_total, liabilities_total, net_worth
 
 
+def _income_profile_for(period_start: date):
+    """The IncomeProfile in effect for a given month: the most recent active profile whose
+    effective_date is on or before that month, so past months keep using the pay/split that
+    was actually true at the time even after a raise or job change adds a newer profile."""
+    return (
+        IncomeProfile.objects.filter(is_active=True, effective_date__lte=period_start)
+        .order_by("-effective_date")
+        .first()
+    )
+
+
 @login_required
 def dashboard(request):
     period_start = _parse_month(request)
     period_start, period_end = _month_bounds(period_start)
 
-    income_profile = IncomeProfile.objects.filter(is_active=True).first()
+    income_profile = _income_profile_for(period_start)
 
     planned = {}
     if income_profile:
@@ -127,6 +140,42 @@ def dashboard(request):
                 }
             )
 
+    # Per-category budgets — a finer-grained view than the group-level table above, for
+    # whichever specific categories have a monthly_budget set (e.g. "Groceries: $400/mo").
+    category_actual_rows = (
+        Transaction.objects.filter(
+            date__gte=period_start, date__lte=period_end, amount__lt=0, is_transfer=False,
+            category__monthly_budget__isnull=False,
+        )
+        .values("category_id")
+        .annotate(total=Sum("amount"))
+    )
+    category_actual = {row["category_id"]: -row["total"] for row in category_actual_rows}
+
+    category_budget_rows = []
+    for category in Category.objects.filter(monthly_budget__isnull=False):
+        actual_amt = category_actual.get(category.id, Decimal("0.00"))
+        planned_amt = category.monthly_budget
+        remaining = planned_amt - actual_amt
+        pct_used = (actual_amt / planned_amt * 100) if planned_amt else Decimal("0")
+        category_budget_rows.append(
+            {
+                "name": category.name,
+                "planned": planned_amt,
+                "actual": actual_amt,
+                "remaining": remaining,
+                "pct_used": pct_used,
+            }
+        )
+        if planned_amt > 0 and pct_used >= ALERT_THRESHOLD_PCT:
+            alerts.append(
+                {
+                    "label": category.name,
+                    "pct_used": pct_used,
+                    "over": pct_used >= 100,
+                }
+            )
+
     income_actual = (
         Transaction.objects.filter(
             date__gte=period_start, date__lte=period_end, amount__gt=0, is_transfer=False
@@ -160,6 +209,7 @@ def dashboard(request):
         "next_month": _shift_month(period_start, 1),
         "income_profile": income_profile,
         "budget_rows": budget_rows,
+        "category_budget_rows": category_budget_rows,
         "alerts": alerts,
         "income_actual": income_actual,
         "accounts": accounts,
@@ -221,14 +271,35 @@ def loan_payoff(request):
 
 @login_required
 def transactions_list(request):
+    query = (request.GET.get("q") or "").strip()
+    category_id = request.GET.get("category") or ""
+
     period_start = _parse_month(request)
     period_start, period_end = _month_bounds(period_start)
 
-    transactions = Transaction.objects.select_related("account", "category").filter(
-        date__gte=period_start, date__lte=period_end
-    )
+    # A search query switches to an all-time search across every month (capped), rather than
+    # being confined to whatever month happened to be selected — the point of search is
+    # usually "find that one purchase from a few months back."
+    search_mode = bool(query)
+
+    transactions = Transaction.objects.select_related("account", "category")
+    if search_mode:
+        transactions = transactions.filter(description__icontains=query)
+    else:
+        transactions = transactions.filter(date__gte=period_start, date__lte=period_end)
+
+    if category_id:
+        transactions = transactions.filter(category_id=category_id)
+
+    if search_mode:
+        transactions = transactions[:TRANSACTION_SEARCH_LIMIT]
+
     context = {
         "transactions": transactions,
+        "query": query,
+        "category_id": category_id,
+        "categories": Category.objects.all(),
+        "search_mode": search_mode,
         "period_start": period_start,
         "period_label": period_start.strftime("%B %Y"),
         "prev_month": _shift_month(period_start, -1),
@@ -643,7 +714,7 @@ def monthly_summary(request):
     period_start = _parse_month(request)
     period_start, period_end = _month_bounds(period_start)
 
-    income_profile = IncomeProfile.objects.filter(is_active=True).first()
+    income_profile = _income_profile_for(period_start)
     planned = income_profile.budget_split() if income_profile else {}
 
     actual_rows = (
@@ -699,3 +770,103 @@ def monthly_summary(request):
         "ai_enabled": ai.is_enabled(),
     }
     return render(request, "budget/monthly_summary.html", context)
+
+
+@login_required
+def income_history(request):
+    profiles = IncomeProfile.objects.all().order_by("-effective_date")
+    rows = []
+    for profile in profiles:
+        split = profile.budget_split()
+        rows.append(
+            {
+                "profile": profile,
+                "monthly_gross": profile.monthly_gross(),
+                "monthly_net": profile.monthly_net(),
+                "split": split,
+            }
+        )
+    context = {"rows": rows}
+    return render(request, "budget/income_history.html", context)
+
+
+@login_required
+def spending_trends(request):
+    today = date.today()
+    current_month_start = date(today.year, today.month, 1)
+    month_starts = [
+        _add_months(current_month_start, -offset)
+        for offset in range(SPENDING_TREND_MONTHS - 1, -1, -1)
+    ]
+    window_start = month_starts[0]
+    window_end = _month_bounds(month_starts[-1])[1]
+
+    # Group-level series, for the chart.
+    group_totals = {group: {m: Decimal("0.00") for m in month_starts} for group in GROUP_ORDER}
+    group_rows = (
+        Transaction.objects.filter(
+            date__gte=window_start, date__lte=window_end, amount__lt=0, is_transfer=False,
+            category__isnull=False,
+        )
+        .exclude(category__group=Category.GROUP_INCOME)
+        .values("category__group", "date__year", "date__month")
+        .annotate(total=Sum("amount"))
+    )
+    for row in group_rows:
+        m = date(row["date__year"], row["date__month"], 1)
+        group = row["category__group"]
+        if group in group_totals and m in group_totals[group]:
+            group_totals[group][m] = -row["total"]
+
+    # Build one polyline per group, scaled to a shared axis.
+    all_values = [v for series in group_totals.values() for v in series.values()]
+    lo, hi = (min(all_values), max(all_values)) if all_values else (Decimal("0"), Decimal("0"))
+    span = (hi - lo) or Decimal("1")
+    chart_w, chart_h, pad = 600, 220, 10
+    n = len(month_starts)
+    colors = {
+        Category.GROUP_GIVING: "#3ecf8e",
+        Category.GROUP_NEEDS: "#5b8cff",
+        Category.GROUP_WANTS: "#f2b84b",
+        Category.GROUP_SAVINGS_DEBT: "#b28dff",
+    }
+    chart_series = []
+    for group in GROUP_ORDER:
+        points = []
+        for i, m in enumerate(month_starts):
+            x = pad if n == 1 else pad + (chart_w - 2 * pad) * i / (n - 1)
+            value = group_totals[group][m]
+            y = chart_h - pad - (chart_h - 2 * pad) * float((value - lo) / span)
+            points.append(f"{x:.1f},{y:.1f}")
+        chart_series.append(
+            {"label": GROUP_LABELS[group], "color": colors[group], "points": " ".join(points)}
+        )
+
+    # Per-category monthly table — only categories with at least one transaction in the window.
+    category_rows = (
+        Transaction.objects.filter(
+            date__gte=window_start, date__lte=window_end, amount__lt=0, is_transfer=False,
+            category__isnull=False,
+        )
+        .exclude(category__group=Category.GROUP_INCOME)
+        .values("category_id", "category__name", "date__year", "date__month")
+        .annotate(total=Sum("amount"))
+    )
+    by_category = {}
+    for row in category_rows:
+        m = date(row["date__year"], row["date__month"], 1)
+        cat_id = row["category_id"]
+        entry = by_category.setdefault(cat_id, {"name": row["category__name"], "months": {}})
+        entry["months"][m] = -row["total"]
+
+    category_table = []
+    for cat_id, entry in sorted(by_category.items(), key=lambda kv: kv[1]["name"]):
+        month_values = [entry["months"].get(m, Decimal("0.00")) for m in month_starts]
+        category_table.append({"name": entry["name"], "month_values": month_values})
+
+    context = {
+        "month_labels": [m.strftime("%b %Y") for m in month_starts],
+        "chart_series": chart_series,
+        "category_table": category_table,
+    }
+    return render(request, "budget/spending_trends.html", context)

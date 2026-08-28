@@ -3,10 +3,38 @@
 {% block title %}Transactions — Finance Dev{% endblock %}
 {% block content %}
 
+{% if search_mode %}
+<h1>Search results{% if query %} for "{{ query }}"{% endif %}</h1>
+<p class="muted">Searching across all time (up to {{ transactions|length }} shown) — clear the
+  search to go back to browsing month by month.</p>
+{% else %}
 <div class="month-nav">
-  <a href="?month={{ prev_month }}">&larr;</a>
+  <a href="?month={{ prev_month }}{% if category_id %}&category={{ category_id }}{% endif %}">&larr;</a>
   <h1>Transactions — {{ period_label }}</h1>
-  <a href="?month={{ next_month }}">&rarr;</a>
+  <a href="?month={{ next_month }}{% if category_id %}&category={{ category_id }}{% endif %}">&rarr;</a>
+</div>
+{% endif %}
+
+<div class="card">
+  <form method="get" style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">
+    <div>
+      <label class="muted" for="id_q">Search description</label><br>
+      <input type="text" id="id_q" name="q" value="{{ query }}" placeholder="e.g. Amazon">
+    </div>
+    <div>
+      <label class="muted" for="id_category">Category</label><br>
+      <select id="id_category" name="category">
+        <option value="">All categories</option>
+        {% for c in categories %}
+        <option value="{{ c.id }}" {% if category_id == c.id|stringformat:"s" %}selected{% endif %}>{{ c.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn" type="submit">Search</button>
+    {% if query or category_id %}
+    <a href="{% url 'budget:transactions_list' %}" class="muted">Clear</a>
+    {% endif %}
+  </form>
 </div>
 
 <div class="card">
@@ -22,7 +50,7 @@
       <td><a href="{% url 'budget:transaction_edit' tx.pk %}?next={{ request.get_full_path|urlencode }}">Edit</a></td>
     </tr>
     {% empty %}
-    <tr><td colspan="6" class="muted">No transactions this month.</td></tr>
+    <tr><td colspan="6" class="muted">No transactions found.</td></tr>
     {% endfor %}
   </table>
 </div>

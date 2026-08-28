@@ -1,0 +1,44 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Spending Trends — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="card">
+  <h1>Spending Trends — last {{ month_labels|length }} months</h1>
+
+  <svg viewBox="0 0 600 220" style="width:100%; height:220px; margin: 14px 0;">
+    {% for series in chart_series %}
+    <polyline points="{{ series.points }}" fill="none" stroke="{{ series.color }}" stroke-width="2.5" />
+    {% endfor %}
+  </svg>
+  <p>
+    {% for series in chart_series %}
+    <span class="chip" style="color: {{ series.color }}; border: 1px solid {{ series.color }}; margin-right:6px;">{{ series.label }}</span>
+    {% endfor %}
+  </p>
+  <p class="muted">{{ month_labels|join:" · " }}</p>
+</div>
+
+<div class="card">
+  <h2>By Category</h2>
+  <p class="muted">Monthly spend per category over the same window — this is the granular
+    view group-level charts can't show.</p>
+  <div style="overflow-x:auto;">
+  <table>
+    <tr>
+      <th>Category</th>
+      {% for label in month_labels %}<th class="num">{{ label }}</th>{% endfor %}
+    </tr>
+    {% for row in category_table %}
+    <tr>
+      <td>{{ row.name }}</td>
+      {% for value in row.month_values %}<td class="num">${{ value|floatformat:2|intcomma }}</td>{% endfor %}
+    </tr>
+    {% empty %}
+    <tr><td colspan="{{ month_labels|length|add:1 }}" class="muted">No spending recorded in this window yet.</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
+
+{% endblock %}

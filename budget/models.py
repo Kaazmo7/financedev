@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 
 from django.db import models
@@ -75,6 +76,12 @@ class Category(models.Model):
         help_text="Non-discretionary / automatic, e.g. Giving, Retirement — happens every "
         "paycheck without a case-by-case decision.",
     )
+    monthly_budget = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        help_text="Optional specific monthly budget for this category (e.g. Groceries: "
+        "$400/mo). Separate from the group-level Giving/Needs/Wants/Savings split — this "
+        "lets you see which specific category ran over, not just the group it's in.",
+    )
 
     class Meta:
         verbose_name_plural = "categories"
@@ -146,6 +153,14 @@ class IncomeProfile(models.Model):
     ]
 
     label = models.CharField(max_length=50, default="Primary Job")
+    effective_date = models.DateField(
+        default=date.today,
+        help_text="When this pay/split took effect. When you get a raise or change jobs, "
+        "add a NEW Income Profile with a later effective date instead of editing this one — "
+        "that keeps past months' budgets accurate to what was actually true back then. The "
+        "dashboard for any given month uses whichever profile's effective date is the most "
+        "recent one on or before that month.",
+    )
     gross_pay_per_period = models.DecimalField(max_digits=10, decimal_places=2)
     net_pay_per_period = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True,
@@ -166,13 +181,18 @@ class IncomeProfile(models.Model):
         max_digits=4, decimal_places=2, default=Decimal("20.00")
     )
 
-    is_active = models.BooleanField(default=True)
+    is_active = models.BooleanField(
+        default=True,
+        help_text="Uncheck to retire a profile without deleting its history (e.g. entered "
+        "in error). Retired profiles are skipped when picking the profile for a month.",
+    )
 
     class Meta:
         verbose_name = "Income Profile"
+        ordering = ["-effective_date"]
 
     def __str__(self):
-        return f"{self.label} ({self.get_pay_frequency_display()})"
+        return f"{self.label} ({self.get_pay_frequency_display()}) — effective {self.effective_date}"
 
     def _periods_per_month(self) -> Decimal:
         return PERIODS_PER_MONTH[self.pay_frequency]

@@ -11,9 +11,11 @@
 
 {% if not income_profile %}
 <div class="card">
-  <p>No active income profile yet, so there's no planned budget to compare against.
-  Add one in the <a href="/admin/budget/incomeprofile/add/">admin</a> (paycheck amount,
-  frequency, giving %, and needs/wants/savings split) to see planned vs. actual here.</p>
+  <p>No income profile in effect for this month yet, so there's no planned budget to compare
+  against. Add one in the <a href="/admin/budget/incomeprofile/add/">admin</a> (paycheck
+  amount, frequency, effective date, giving %, and needs/wants/savings split) to see planned
+  vs. actual here. See <a href="{% url 'budget:income_history' %}">Income History</a> for
+  past profiles.</p>
 </div>
 {% endif %}
 
@@ -55,6 +57,33 @@
     </p>
   </div>
 
+  {% if category_budget_rows %}
+  <div class="card">
+    <h2>Category Budgets</h2>
+    <table>
+      <tr><th>Category</th><th class="num">Planned</th><th class="num">Actual</th><th class="num">Remaining</th></tr>
+      {% for row in category_budget_rows %}
+      <tr>
+        <td>
+          {{ row.name }}
+          <div class="bar-track" style="margin-top:4px;">
+            <div class="bar-fill {% if row.pct_used > 100 %}over{% endif %}"
+                 style="width: {{ row.pct_used|floatformat:0 }}%; max-width:100%;"></div>
+          </div>
+        </td>
+        <td class="num">${{ row.planned|floatformat:2|intcomma }}</td>
+        <td class="num">${{ row.actual|floatformat:2|intcomma }}</td>
+        <td class="num {% if row.remaining < 0 %}neg{% else %}pos{% endif %}">
+          ${{ row.remaining|floatformat:2|intcomma }}
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+    <p class="muted" style="margin-top:10px;">Set a <code>monthly_budget</code> on any
+      category in the <a href="/admin/budget/category/">admin</a> to have it show up here.</p>
+  </div>
+  {% endif %}
+
   <div class="card">
     <h2>Net Worth</h2>
     <table>
@@ -95,7 +124,10 @@
     <tr><td colspan="4" class="muted">No transactions this month yet.</td></tr>
     {% endfor %}
   </table>
-  <p style="margin-top:14px;"><a class="btn" href="{% url 'budget:transactions_list' %}">View all</a></p>
+  <p style="margin-top:14px;">
+    <a class="btn" href="{% url 'budget:transactions_list' %}">View all</a>
+    <a href="{% url 'budget:spending_trends' %}" class="muted" style="margin-left:12px;">Spending trends over time →</a>
+  </p>
 </div>
 
 {% endblock %}

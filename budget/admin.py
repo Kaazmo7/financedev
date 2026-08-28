@@ -22,7 +22,7 @@ class AccountAdmin(admin.ModelAdmin):
 
 @admin.register(Category)
 class CategoryAdmin(admin.ModelAdmin):
-    list_display = ("name", "group", "is_fixed")
+    list_display = ("name", "group", "is_fixed", "monthly_budget")
     list_filter = ("group", "is_fixed")
     search_fields = ("name",)
 
@@ -44,9 +44,10 @@ class TransactionAdmin(admin.ModelAdmin):
 @admin.register(IncomeProfile)
 class IncomeProfileAdmin(admin.ModelAdmin):
     list_display = (
-        "label", "gross_pay_per_period", "net_pay_per_period", "pay_frequency",
+        "label", "effective_date", "gross_pay_per_period", "net_pay_per_period", "pay_frequency",
         "tithe_percent", "tithe_basis", "is_active",
     )
+    ordering = ("-effective_date",)
 
 
 @admin.register(NetWorthSnapshot)

@@ -16,4 +16,6 @@ urlpatterns = [
     path("contributions/", views.contribution_room, name="contribution_room"),
     path("giving/", views.giving_report, name="giving_report"),
     path("summary/", views.monthly_summary, name="monthly_summary"),
+    path("income/history/", views.income_history, name="income_history"),
+    path("spending/trends/", views.spending_trends, name="spending_trends"),
 ]

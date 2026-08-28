@@ -1,0 +1,37 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Income History — Finance Dev{% endblock %}
+{% block content %}
+
+<div class="card">
+  <h1>Income History</h1>
+  <p class="muted">Every Income Profile you've ever added, most recent first. When pay
+    changes (a raise, a new job), add a <strong>new</strong> profile with a later effective
+    date in the <a href="/admin/budget/incomeprofile/add/">admin</a> rather than editing an
+    old one — that way past months keep showing the budget that was actually true back then,
+    and the dashboard for any given month automatically uses whichever profile was in effect.</p>
+</div>
+
+{% for row in rows %}
+<div class="card">
+  <h2>{{ row.profile.label }} — effective {{ row.profile.effective_date }}
+    {% if not row.profile.is_active %}<span class="chip">retired</span>{% endif %}</h2>
+  <table>
+    <tr><td class="muted">Pay</td><td>${{ row.profile.gross_pay_per_period|floatformat:2|intcomma }} gross
+      {% if row.profile.net_pay_per_period %}(${{ row.profile.net_pay_per_period|floatformat:2|intcomma }} net){% endif %}
+      per {{ row.profile.get_pay_frequency_display }}</td></tr>
+    <tr><td class="muted">Monthly (gross / net)</td>
+      <td>${{ row.monthly_gross|floatformat:2|intcomma }} / ${{ row.monthly_net|floatformat:2|intcomma }}</td></tr>
+    <tr><td class="muted">Giving</td>
+      <td>{{ row.profile.tithe_percent }}% of {{ row.profile.get_tithe_basis_display }}
+        = ${{ row.split.giving|floatformat:2|intcomma }}/mo</td></tr>
+    <tr><td class="muted">Needs / Wants / Savings & Debt</td>
+      <td>${{ row.split.needs|floatformat:2|intcomma }} / ${{ row.split.wants|floatformat:2|intcomma }} / ${{ row.split.savings_debt|floatformat:2|intcomma }}</td></tr>
+  </table>
+</div>
+{% empty %}
+<div class="card"><p class="muted">No income profiles yet — add one in the
+  <a href="/admin/budget/incomeprofile/add/">admin</a>.</p></div>
+{% endfor %}
+
+{% endblock %}
