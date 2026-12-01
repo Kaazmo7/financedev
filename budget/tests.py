@@ -123,6 +123,59 @@ class DashboardViewTests(TestCase):
         needs_row = next(r for r in response.context["budget_rows"] if r["group"] == Category.GROUP_NEEDS)
         self.assertEqual(needs_row["actual"], Decimal("120.00"))
 
+    def test_nets_refunds_and_shows_uncategorized_spend(self):
+        # Uncategorized -$80, groceries -$50, groceries refund +$20.
+        # Needs is the net of the grocery rows. The uncategorized outflow is its
+        # own line so the displayed actuals add up. The refund is not income.
+        IncomeProfile.objects.update(effective_date=date(2026, 1, 1))
+        Transaction.objects.create(
+            account=self.checking, date="2026-08-03",
+            description="Unknown debit", amount=Decimal("-80.00"),
+        )
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-05",
+            description="Kroger", amount=Decimal("-50.00"),
+        )
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-06",
+            description="Kroger refund", amount=Decimal("20.00"),
+        )
+        response = self.client.get(reverse("budget:dashboard") + "?month=2026-08")
+        needs_row = next(r for r in response.context["budget_rows"] if r["group"] == Category.GROUP_NEEDS)
+        uncategorized = next(r for r in response.context["budget_rows"] if r["label"] == "Uncategorized")
+        self.assertEqual(needs_row["actual"], Decimal("30.00"))
+        self.assertEqual(uncategorized["actual"], Decimal("80.00"))
+        self.assertEqual(
+            sum(r["actual"] for r in response.context["budget_rows"]),
+            Decimal("110.00"),
+        )
+        self.assertEqual(response.context["income_actual"], Decimal("0.00"))
+        self.assertContains(response, "Uncategorized")
+
+        summary = self.client.get(reverse("budget:monthly_summary") + "?month=2026-08")
+        text = summary.context["fallback_summary"]
+        self.assertIn("Needs: $30", text)
+        self.assertIn("Uncategorized: $80", text)
+
+    def test_income_counts_pay_and_uncategorized_deposits_not_refunds(self):
+        paycheck = Category.objects.create(name="Paycheck", group=Category.GROUP_INCOME)
+        Transaction.objects.create(
+            account=self.checking, category=paycheck, date="2026-08-01",
+            description="Payroll", amount=Decimal("2400.00"),
+        )
+        Transaction.objects.create(
+            account=self.checking, date="2026-08-02",
+            description="Venmo", amount=Decimal("15.00"),
+        )
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-06",
+            description="Kroger refund", amount=Decimal("20.00"),
+        )
+        response = self.client.get(reverse("budget:dashboard") + "?month=2026-08")
+        self.assertEqual(response.context["income_actual"], Decimal("2415.00"))
+        labels = [r["label"] for r in response.context["budget_rows"]]
+        self.assertNotIn("Uncategorized", labels)
+
 
 class LogoutTests(TestCase):
     def setUp(self):
@@ -579,7 +632,40 @@ class ContributionRoomTests(TestCase):
         response = self.client.get(reverse("budget:contribution_room"))
         row = next(r for r in response.context["rows"] if "Roth" in r["label"])
         self.assertEqual(row["contributed"], Decimal("2000.00"))
-        self.assertEqual(row["remaining"], Decimal("5500.00"))
+        # Room left uses the base limit plus catch-up. Nothing on the user records
+        # age, so the catch-up amount is included rather than shown only as a note.
+        self.assertEqual(row["remaining"], Decimal("6600.00"))
+        self.assertEqual(row["effective_limit"], Decimal("8600.00"))
+
+    def test_transfer_is_not_counted_as_a_contribution(self):
+        this_year = date.today().year
+        Transaction.objects.create(
+            account=self.roth, date=date(this_year, 2, 1),
+            description="Transfer from checking", amount=Decimal("500.00"), is_transfer=True,
+        )
+        Transaction.objects.create(
+            account=self.roth, date=date(this_year, 3, 1),
+            description="Contribution", amount=Decimal("2000.00"),
+        )
+        response = self.client.get(reverse("budget:contribution_room"))
+        row = next(r for r in response.context["rows"] if "Roth" in r["label"])
+        self.assertEqual(row["contributed"], Decimal("2000.00"))
+
+    def test_catch_up_is_included_in_the_limit_and_room_left(self):
+        this_year = date.today().year
+        Transaction.objects.create(
+            account=self.roth, date=date(this_year, 3, 1),
+            description="Contribution", amount=Decimal("2000.00"),
+        )
+        response = self.client.get(reverse("budget:contribution_room"))
+        row = next(r for r in response.context["rows"] if "Roth" in r["label"])
+        self.assertEqual(row["limit"], Decimal("7500.00"))
+        self.assertEqual(row["catch_up_limit"], Decimal("1100.00"))
+        self.assertEqual(row["effective_limit"], Decimal("8600.00"))
+        self.assertEqual(row["remaining"], Decimal("6600.00"))
+        self.assertContains(response, "8,600.00")
+        self.assertContains(response, "6,600.00")
+        self.assertContains(response, "No date of birth")
 
 
 class GivingReportTests(TestCase):
@@ -600,6 +686,20 @@ class GivingReportTests(TestCase):
         )
         response = self.client.get(reverse("budget:giving_report") + "?year=2026")
         self.assertEqual(response.context["total"], Decimal("600.00"))
+
+    def test_refund_reduces_giving_total(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.giving, date="2026-03-01",
+            description="Church", amount=Decimal("-100.00"),
+        )
+        Transaction.objects.create(
+            account=self.checking, category=self.giving, date="2026-03-20",
+            description="Giving refund", amount=Decimal("25.00"),
+        )
+        response = self.client.get(reverse("budget:giving_report") + "?year=2026")
+        march = next(r for r in response.context["rows"] if r["month"] == 3)
+        self.assertEqual(march["amount"], Decimal("75.00"))
+        self.assertEqual(response.context["total"], Decimal("75.00"))
 
 
 class MonthlySummaryTests(TestCase):
@@ -759,6 +859,19 @@ class CategoryBudgetTests(TestCase):
         self.assertEqual(rows[0]["actual"], Decimal("120.00"))
         self.assertEqual(rows[0]["planned"], Decimal("400.00"))
 
+    def test_category_actual_nets_refunds(self):
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-05",
+            description="Kroger", amount=Decimal("-50.00"),
+        )
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date="2026-08-06",
+            description="Kroger refund", amount=Decimal("20.00"),
+        )
+        response = self.client.get(reverse("budget:dashboard") + "?month=2026-08")
+        rows = response.context["category_budget_rows"]
+        self.assertEqual(rows[0]["actual"], Decimal("30.00"))
+
     def test_category_without_budget_not_included(self):
         Transaction.objects.create(
             account=self.checking, category=self.dining, date="2026-08-05",
@@ -891,3 +1004,24 @@ class SpendingTrendsTests(TestCase):
         self.assertIn("Groceries", names)
         groceries_row = next(r for r in response.context["category_table"] if r["name"] == "Groceries")
         self.assertEqual(sum(groceries_row["month_values"]), Decimal("75.00"))
+
+    def test_category_table_nets_refunds_and_shows_uncategorized(self):
+        today = date.today()
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date=today,
+            description="Kroger", amount=Decimal("-50.00"),
+        )
+        Transaction.objects.create(
+            account=self.checking, category=self.groceries, date=today,
+            description="Kroger refund", amount=Decimal("20.00"),
+        )
+        Transaction.objects.create(
+            account=self.checking, date=today,
+            description="Mystery debit", amount=Decimal("-80.00"),
+        )
+        response = self.client.get(reverse("budget:spending_trends"))
+        groceries_row = next(r for r in response.context["category_table"] if r["name"] == "Groceries")
+        self.assertEqual(sum(groceries_row["month_values"]), Decimal("30.00"))
+        uncategorized = next(r for r in response.context["category_table"] if r["name"] == "Uncategorized")
+        self.assertEqual(sum(uncategorized["month_values"]), Decimal("80.00"))
+        self.assertContains(response, "Uncategorized")

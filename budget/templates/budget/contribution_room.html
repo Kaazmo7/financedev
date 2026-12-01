@@ -6,7 +6,8 @@
 <div class="card">
   <h1>Retirement Contribution Room — {{ year }}</h1>
   <p class="muted">Counts positive (money-in) transactions posted directly to your 401(k)/Roth
-    IRA accounts this calendar year against the IRS limit for that account type. Limits are
+    IRA accounts this calendar year, excluding transfers between your own accounts, against
+    the IRS limit for that account type. Limits are
     stored in the <a href="/admin/budget/contributionlimit/">admin</a> — seed the current
     year with <code>python manage.py seed_contribution_limits</code>, and add a new row each
     January when the IRS announces the next year's limits.</p>
@@ -21,9 +22,10 @@
          style="width: {{ row.pct_used|floatformat:0 }}%; max-width:100%;"></div>
   </div>
   <p>${{ row.contributed|floatformat:2|intcomma }} contributed of
-    ${{ row.limit|floatformat:2|intcomma }} limit ({{ row.pct_used|floatformat:0 }}%) —
+    ${{ row.effective_limit|floatformat:2|intcomma }} limit
+    {% if row.catch_up_limit %}(${{ row.limit|floatformat:2|intcomma }} + ${{ row.catch_up_limit|floatformat:2|intcomma }} catch-up) {% endif %}({{ row.pct_used|floatformat:0 }}%) —
     ${{ row.remaining|floatformat:2|intcomma }} of room left this year.
-    {% if row.catch_up_limit %}<span class="muted">(+${{ row.catch_up_limit|floatformat:2|intcomma }} catch-up if you're 50+)</span>{% endif %}
+    {% if row.catch_up_limit %}<span class="muted">No date of birth is stored, so catch-up can't be limited to age 50+ and is included in the limit and room left.</span>{% endif %}
   </p>
   {% else %}
   <p class="muted">${{ row.contributed|floatformat:2|intcomma }} contributed this year — no

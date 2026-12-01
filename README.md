@@ -143,7 +143,7 @@ self-hosting somewhere long-term — the SQLite file is your only copy of your d
 python manage.py test budget -v 2
 ```
 
-62 tests cover: the budget-split math (gross vs. net tithe basis), dashboard net worth and
+69 tests cover: the budget-split math (gross vs. net tithe basis), dashboard net worth and
 actual-spend calculations (including transfer exclusion and budget alerts), CSV import
 (default columns, custom column mapping, debit/credit split columns, sign-flipping, rejecting
 malformed files, the preview/confirm split not creating transactions early, and duplicate
