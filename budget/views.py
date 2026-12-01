@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.shortcuts import get_object_or_404, redirect, render
 
 from . import ai
@@ -87,6 +87,71 @@ def _income_profile_for(period_start: date):
     )
 
 
+def _as_outflow(total) -> Decimal:
+    """Signed amount sum as a positive outflow. Refunds (positive amounts) reduce it."""
+    if total is None:
+        return Decimal("0.00")
+    return -total
+
+
+def _spending_qs(qs):
+    """Non-transfer spending rows, both signs, including uncategorized outflows.
+
+    A positive amount in a spending category is a refund and stays here so it nets
+    against that category. Income-category rows are not spending. An uncategorized
+    inflow is income (see _income_total), not a refund — nothing on the model marks
+    an uncategorized deposit as one.
+    """
+    return qs.filter(is_transfer=False).filter(
+        Q(category__group__in=GROUP_ORDER) | Q(category__isnull=True, amount__lt=0)
+    )
+
+
+def _net_outflow_by(qs, *fields):
+    """Net spending for qs (expenses minus refunds), transfers excluded.
+
+    With no fields, returns one Decimal. Otherwise each row has the grouping
+    fields plus 'outflow'. Uncategorized expenses group under null category fields.
+    """
+    spending = _spending_qs(qs)
+    if not fields:
+        return _as_outflow(spending.aggregate(total=Sum("amount"))["total"])
+    grouped = []
+    for row in spending.values(*fields).annotate(total=Sum("amount")):
+        item = {field: row[field] for field in fields}
+        item["outflow"] = _as_outflow(row["total"])
+        grouped.append(item)
+    return grouped
+
+
+def _group_outflows(qs):
+    """Net outflow per budget group, plus uncategorized expenses as their own total."""
+    by_group = {}
+    uncategorized = Decimal("0.00")
+    for row in _net_outflow_by(qs, "category__group"):
+        group = row["category__group"]
+        if group is None:
+            uncategorized = row["outflow"]
+        else:
+            by_group[group] = row["outflow"]
+    return by_group, uncategorized
+
+
+def _income_total(qs):
+    """Positive non-transfer amounts that are income, not refunds.
+
+    A positive amount in giving, needs, wants, or savings & debt is a refund and
+    is left out (it reduces that category via _net_outflow_by). Income is a
+    positive amount in an income category, or an uncategorized positive.
+    """
+    total = (
+        qs.filter(amount__gt=0, is_transfer=False)
+        .filter(Q(category__isnull=True) | Q(category__group=Category.GROUP_INCOME))
+        .aggregate(total=Sum("amount"))["total"]
+    )
+    return total or Decimal("0.00")
+
+
 @login_required
 def dashboard(request):
     period_start = _parse_month(request)
@@ -98,19 +163,8 @@ def dashboard(request):
     if income_profile:
         planned = income_profile.budget_split()
 
-    actual_rows = (
-        Transaction.objects.filter(
-            date__gte=period_start,
-            date__lte=period_end,
-            amount__lt=0,
-            category__isnull=False,
-            is_transfer=False,
-        )
-        .exclude(category__group=Category.GROUP_INCOME)
-        .values("category__group")
-        .annotate(total=Sum("amount"))
-    )
-    actual = {row["category__group"]: -row["total"] for row in actual_rows}
+    period_qs = Transaction.objects.filter(date__gte=period_start, date__lte=period_end)
+    actual, uncategorized_spend = _group_outflows(period_qs)
 
     budget_rows = []
     alerts = []
@@ -140,17 +194,27 @@ def dashboard(request):
                 }
             )
 
+    if uncategorized_spend:
+        budget_rows.append(
+            {
+                "group": None,
+                "label": "Uncategorized",
+                "planned": Decimal("0.00"),
+                "actual": uncategorized_spend,
+                "remaining": -uncategorized_spend,
+                "pct_used": Decimal("100"),
+            }
+        )
+
     # Per-category budgets — a finer-grained view than the group-level table above, for
     # whichever specific categories have a monthly_budget set (e.g. "Groceries: $400/mo").
-    category_actual_rows = (
-        Transaction.objects.filter(
-            date__gte=period_start, date__lte=period_end, amount__lt=0, is_transfer=False,
-            category__monthly_budget__isnull=False,
+    category_actual = {
+        row["category_id"]: row["outflow"]
+        for row in _net_outflow_by(
+            period_qs.filter(category__monthly_budget__isnull=False),
+            "category_id",
         )
-        .values("category_id")
-        .annotate(total=Sum("amount"))
-    )
-    category_actual = {row["category_id"]: -row["total"] for row in category_actual_rows}
+    }
 
     category_budget_rows = []
     for category in Category.objects.filter(monthly_budget__isnull=False):
@@ -176,12 +240,7 @@ def dashboard(request):
                 }
             )
 
-    income_actual = (
-        Transaction.objects.filter(
-            date__gte=period_start, date__lte=period_end, amount__gt=0, is_transfer=False
-        ).aggregate(total=Sum("amount"))["total"]
-        or Decimal("0.00")
-    )
+    income_actual = _income_total(period_qs)
 
     accounts, assets_total, liabilities_total, net_worth = _net_worth_now()
 
@@ -587,17 +646,14 @@ def goals(request):
     # Goal's actual target_amount is set explicitly by the user (in the admin).
     today = date.today()
     three_months_ago = _add_months(date(today.year, today.month, 1), -3)
-    trailing_spend = (
+    trailing_spend = _net_outflow_by(
         Transaction.objects.filter(
             date__gte=three_months_ago,
             date__lt=date(today.year, today.month, 1),
-            amount__lt=0,
-            is_transfer=False,
             category__group__in=[Category.GROUP_NEEDS, Category.GROUP_WANTS],
-        ).aggregate(total=Sum("amount"))["total"]
-        or Decimal("0.00")
+        )
     )
-    avg_monthly_spend = (-trailing_spend / Decimal("3")).quantize(Decimal("0.01"))
+    avg_monthly_spend = (trailing_spend / Decimal("3")).quantize(Decimal("0.01"))
     suggested_emergency_target_6mo = (avg_monthly_spend * 6).quantize(Decimal("0.01"))
 
     context = {
@@ -657,21 +713,36 @@ def contribution_room(request):
 
         contributed = (
             Transaction.objects.filter(
-                account__in=accounts, date__gte=year_start, date__lte=year_end, amount__gt=0
+                account__in=accounts,
+                date__gte=year_start,
+                date__lte=year_end,
+                amount__gt=0,
+                is_transfer=False,
             ).aggregate(total=Sum("amount"))["total"]
             or Decimal("0.00")
         )
         limit_row = ContributionLimit.objects.filter(year=today.year, account_type=account_type).first()
+        base_limit = limit_row.limit if limit_row else None
+        catch_up_limit = limit_row.catch_up_limit if limit_row else None
+        # No date of birth or other catch-up eligibility is stored, so room left
+        # is measured against the base limit plus catch-up whenever one is on file.
+        if base_limit is None:
+            effective_limit = remaining = pct_used = None
+        else:
+            effective_limit = base_limit + (catch_up_limit or Decimal("0.00"))
+            remaining = effective_limit - contributed
+            pct_used = (contributed / effective_limit * 100) if effective_limit else None
 
         rows.append(
             {
                 "label": type_label,
                 "accounts": accounts,
                 "contributed": contributed,
-                "limit": limit_row.limit if limit_row else None,
-                "catch_up_limit": limit_row.catch_up_limit if limit_row else None,
-                "remaining": (limit_row.limit - contributed) if limit_row else None,
-                "pct_used": (contributed / limit_row.limit * 100) if limit_row and limit_row.limit else None,
+                "limit": base_limit,
+                "catch_up_limit": catch_up_limit,
+                "effective_limit": effective_limit,
+                "remaining": remaining,
+                "pct_used": pct_used,
             }
         )
 
@@ -689,16 +760,13 @@ def giving_report(request):
     year_start = date(year, 1, 1)
     year_end = date(year, 12, 31)
 
-    monthly = (
+    monthly = _net_outflow_by(
         Transaction.objects.filter(
-            date__gte=year_start, date__lte=year_end, amount__lt=0, is_transfer=False,
-            category__group=Category.GROUP_GIVING,
-        )
-        .values("date__month")
-        .annotate(total=Sum("amount"))
-        .order_by("date__month")
+            date__gte=year_start, date__lte=year_end, category__group=Category.GROUP_GIVING,
+        ),
+        "date__month",
     )
-    by_month = {row["date__month"]: -row["total"] for row in monthly}
+    by_month = {row["date__month"]: row["outflow"] for row in monthly}
     rows = [
         {"month": m, "label": date(year, m, 1).strftime("%B"), "amount": by_month.get(m, Decimal("0.00"))}
         for m in range(1, 13)
@@ -717,16 +785,8 @@ def monthly_summary(request):
     income_profile = _income_profile_for(period_start)
     planned = income_profile.budget_split() if income_profile else {}
 
-    actual_rows = (
-        Transaction.objects.filter(
-            date__gte=period_start, date__lte=period_end, amount__lt=0,
-            category__isnull=False, is_transfer=False,
-        )
-        .exclude(category__group=Category.GROUP_INCOME)
-        .values("category__group")
-        .annotate(total=Sum("amount"))
-    )
-    actual = {row["category__group"]: -row["total"] for row in actual_rows}
+    period_qs = Transaction.objects.filter(date__gte=period_start, date__lte=period_end)
+    actual, uncategorized_spend = _group_outflows(period_qs)
 
     _, _, _, net_worth = _net_worth_now()
     prev_snapshot = NetWorthSnapshot.objects.filter(date__lt=period_start).order_by("-date").first()
@@ -734,10 +794,13 @@ def monthly_summary(request):
 
     ai_summary = None
     if ai.is_enabled():
-        facts = "\n".join(
+        fact_lines = [
             f"- {GROUP_LABELS[g]}: planned ${planned.get(g, 0)}, actual ${actual.get(g, 0)}"
             for g in GROUP_ORDER
-        )
+        ]
+        if uncategorized_spend:
+            fact_lines.append(f"- Uncategorized: actual ${uncategorized_spend}")
+        facts = "\n".join(fact_lines)
         prompt = (
             f"Write a short (3-4 sentence), encouraging, plain-language summary of this "
             f"person's {period_start.strftime('%B %Y')} budget. Facts:\n{facts}\n"
@@ -755,6 +818,8 @@ def monthly_summary(request):
         pct = (actual_amt / planned_amt * 100).quantize(Decimal("1"))
         status = "over" if pct > 100 else "on track" if pct >= 70 else "well under"
         lines.append(f"{GROUP_LABELS[group]}: ${actual_amt} of ${planned_amt} planned ({pct}%, {status}).")
+    if uncategorized_spend:
+        lines.append(f"Uncategorized: ${uncategorized_spend} not assigned to a category.")
     lines.append(f"Net worth is currently ${net_worth}"
                  + (f", {'up' if net_worth_change >= 0 else 'down'} ${abs(net_worth_change)} from last recorded month."
                     if net_worth_change is not None else "."))
@@ -803,20 +868,13 @@ def spending_trends(request):
 
     # Group-level series, for the chart.
     group_totals = {group: {m: Decimal("0.00") for m in month_starts} for group in GROUP_ORDER}
-    group_rows = (
-        Transaction.objects.filter(
-            date__gte=window_start, date__lte=window_end, amount__lt=0, is_transfer=False,
-            category__isnull=False,
-        )
-        .exclude(category__group=Category.GROUP_INCOME)
-        .values("category__group", "date__year", "date__month")
-        .annotate(total=Sum("amount"))
-    )
+    window_qs = Transaction.objects.filter(date__gte=window_start, date__lte=window_end)
+    group_rows = _net_outflow_by(window_qs, "category__group", "date__year", "date__month")
     for row in group_rows:
         m = date(row["date__year"], row["date__month"], 1)
         group = row["category__group"]
         if group in group_totals and m in group_totals[group]:
-            group_totals[group][m] = -row["total"]
+            group_totals[group][m] = row["outflow"]
 
     # Build one polyline per group, scaled to a shared axis.
     all_values = [v for series in group_totals.values() for v in series.values()]
@@ -843,21 +901,16 @@ def spending_trends(request):
         )
 
     # Per-category monthly table — only categories with at least one transaction in the window.
-    category_rows = (
-        Transaction.objects.filter(
-            date__gte=window_start, date__lte=window_end, amount__lt=0, is_transfer=False,
-            category__isnull=False,
-        )
-        .exclude(category__group=Category.GROUP_INCOME)
-        .values("category_id", "category__name", "date__year", "date__month")
-        .annotate(total=Sum("amount"))
+    category_rows = _net_outflow_by(
+        window_qs, "category_id", "category__name", "date__year", "date__month",
     )
     by_category = {}
     for row in category_rows:
         m = date(row["date__year"], row["date__month"], 1)
-        cat_id = row["category_id"]
-        entry = by_category.setdefault(cat_id, {"name": row["category__name"], "months": {}})
-        entry["months"][m] = -row["total"]
+        cat_id = row["category_id"] if row["category_id"] is not None else "uncategorized"
+        name = row["category__name"] or "Uncategorized"
+        entry = by_category.setdefault(cat_id, {"name": name, "months": {}})
+        entry["months"][m] = row["outflow"]
 
     category_table = []
     for cat_id, entry in sorted(by_category.items(), key=lambda kv: kv[1]["name"]):
