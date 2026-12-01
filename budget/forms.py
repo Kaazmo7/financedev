@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django import forms
 
-from .models import Account, Category
+from .models import Account, Category, Loan
 
 
 class CSVImportForm(forms.Form):
@@ -55,6 +55,40 @@ class LoanPayoffForm(forms.Form):
         initial=Decimal("0"),
         required=False,
         help_text="Extra amount you can put toward debt each month, on top of minimums.",
+    )
+
+
+class LoanForm(forms.ModelForm):
+    class Meta:
+        model = Loan
+        fields = ["name", "balance", "apr", "minimum_payment", "servicer", "notes"]
+        labels = {
+            "apr": "APR (%)",
+            "balance": "Current balance",
+            "minimum_payment": "Minimum monthly payment",
+        }
+        widgets = {
+            "notes": forms.Textarea(attrs={"rows": 2}),
+        }
+
+
+class StudentLoanPlanForm(forms.Form):
+    extra_monthly = forms.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        initial=Decimal("0.00"),
+        required=False,
+        label="Extra monthly payment",
+    )
+    strategy = forms.ChoiceField(
+        choices=[
+            ("avalanche", "Avalanche — highest APR"),
+            ("snowball", "Snowball — smallest balance"),
+        ],
+        initial="avalanche",
+        required=False,
+        widget=forms.RadioSelect,
     )
 
 

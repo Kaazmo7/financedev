@@ -1,0 +1,186 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Student Loans — Finance Dev{% endblock %}
+{% block content %}
+
+<style>
+  .plan-form { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+  .plan-field { display: flex; flex-direction: column; gap: 4px; }
+  .plan-field input[type="number"] { width: 140px; }
+  .strategy-toggle > div { display: flex; gap: 8px; flex-wrap: wrap; }
+  .strategy-toggle input { width: auto; flex: none; margin: 0; }
+  .strategy-toggle label {
+    display: flex; gap: 8px; align-items: center; cursor: pointer;
+    background: #10131a; border: 1px solid var(--border); padding: 8px 12px; border-radius: 6px;
+  }
+  .strategy-toggle label:has(input:checked) { border-color: var(--accent); color: var(--text); }
+  main a { color: var(--accent); }
+  main a:hover { color: var(--text); }
+  .loan-form input, .loan-form textarea { width: 100%; max-width: 420px; }
+  .table-scroll { overflow-x: auto; }
+  .schedule-scroll { max-height: 420px; overflow: auto; }
+  .row-actions { display: flex; gap: 12px; align-items: center; }
+  .row-actions form { margin: 0; }
+  button.linkish {
+    background: none; border: none; padding: 0; color: var(--bad); cursor: pointer; font: inherit; font-size: 14px;
+  }
+  .errorlist { color: var(--bad); list-style: none; padding: 0; margin: 0 0 8px; font-size: 13px; }
+  @media (max-width: 640px) {
+    .plan-form { flex-direction: column; align-items: stretch; }
+    .plan-field input[type="number"], .loan-form input, .loan-form textarea { width: 100%; max-width: none; }
+    .strategy-toggle > div { flex-direction: column; }
+    .strategy-toggle label { width: 100%; }
+  }
+</style>
+
+<div class="card">
+  <h1>Student loan payoff</h1>
+  <p class="muted">Pay these off, then the extra can move on to the Roth and investing. Avalanche
+    puts any extra toward the highest APR. Snowball puts it toward the smallest balance. Either
+    way, once a loan is gone its minimum rolls into the next one. Interest is the balance times
+    APR ÷ 12, rounded to the cent.</p>
+
+  {% if loans %}
+  <form method="get" class="plan-form">
+    <div class="plan-field">
+      <label class="muted" for="{{ plan_form.extra_monthly.id_for_label }}">Extra monthly payment</label>
+      {{ plan_form.extra_monthly }}
+    </div>
+    <div class="plan-field">
+      <span class="muted">Strategy</span>
+      <div class="strategy-toggle">{{ plan_form.strategy }}</div>
+    </div>
+    <button class="btn" type="submit">Recalculate</button>
+  </form>
+  {% endif %}
+</div>
+
+{% if not loans %}
+<div class="card">
+  <p class="muted">No loans yet. Add the balances below and the payoff plan shows up here.</p>
+</div>
+{% elif plan.error %}
+<div class="alert-banner bad">{{ plan.error }}</div>
+{% else %}
+<div class="{% if extra > 0 %}grid-2{% endif %}">
+  <div class="card">
+    <h2>{% if strategy == "snowball" %}Snowball{% else %}Avalanche{% endif %}</h2>
+    <p>Debt-free in <strong>{{ plan.months }} month{{ plan.months|pluralize }}</strong>
+      {% if plan.payoff_date %}({{ plan.payoff_date|date:"N j, Y" }}){% endif %}</p>
+    <p>Total interest paid: <strong>${{ plan.total_interest|floatformat:2|intcomma }}</strong></p>
+    {% if extra > 0 %}
+      {% if baseline.error %}
+        <p>Minimum payments alone never pay these off. The extra
+          ${{ extra|floatformat:2|intcomma }} is what makes a payoff possible.</p>
+      {% elif months_saved > 0 or interest_saved > 0 %}
+        <p>That's <strong>{{ months_saved }} month{{ months_saved|pluralize }}</strong> sooner
+          and <strong>${{ interest_saved|floatformat:2|intcomma }}</strong> less interest than
+          minimum-only payments.</p>
+      {% else %}
+        <p class="muted">Same payoff as minimum-only payments.</p>
+      {% endif %}
+    {% else %}
+      <p class="muted">Add an extra monthly payment to see the months and interest saved versus paying the minimums only.</p>
+    {% endif %}
+  </div>
+
+  {% if extra > 0 %}
+  <div class="card">
+    <h2>Minimum only</h2>
+    {% if baseline.error %}
+      <p>{{ baseline.error }}</p>
+    {% else %}
+      <p>Debt-free in <strong>{{ baseline.months }} month{{ baseline.months|pluralize }}</strong>
+        {% if baseline.payoff_date %}({{ baseline.payoff_date|date:"N j, Y" }}){% endif %}</p>
+      <p>Total interest paid: <strong>${{ baseline.total_interest|floatformat:2|intcomma }}</strong></p>
+      <p class="muted">Same strategy, with the extra payment set to $0.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>When each loan is gone</h2>
+  <div class="table-scroll">
+    <table>
+      <tr><th>Loan</th><th>Payoff date</th><th class="num">Month</th><th class="num">Interest</th></tr>
+      {% for row in plan.loan_payoffs %}
+      <tr>
+        <td>{{ row.name }}</td>
+        <td>{{ row.payoff_date|date:"N j, Y" }}</td>
+        <td class="num">{{ row.month }}</td>
+        <td class="num">${{ row.interest|floatformat:2|intcomma }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+</div>
+
+{% endif %}
+
+{% if loans %}
+<div class="card">
+  <h2>Your loans</h2>
+  <div class="table-scroll">
+    <table>
+      <tr>
+        <th>Loan</th><th>Servicer</th><th class="num">Balance</th>
+        <th class="num">APR</th><th class="num">Minimum</th><th></th>
+      </tr>
+      {% for loan in loans %}
+      <tr>
+        <td>{{ loan.name }}{% if loan.notes %} <span class="muted">— {{ loan.notes }}</span>{% endif %}</td>
+        <td>{% if loan.servicer %}{{ loan.servicer }}{% else %}—{% endif %}</td>
+        <td class="num">${{ loan.balance|floatformat:2|intcomma }}</td>
+        <td class="num">{{ loan.apr }}%</td>
+        <td class="num">${{ loan.minimum_payment|floatformat:2|intcomma }}</td>
+        <td>
+          <div class="row-actions">
+            <a href="{% url 'budget:student_loan_edit' loan.pk %}">Edit</a>
+            <form method="post" action="{% url 'budget:student_loan_delete' loan.pk %}"
+                  onsubmit="return confirm('Delete {{ loan.name|escapejs }}?');">
+              {% csrf_token %}
+              <button class="linkish" type="submit">Delete</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+</div>
+{% endif %}
+
+<div class="card loan-form" style="max-width: 520px;">
+  <h2>{% if loans %}Add a loan{% else %}Add your first loan{% endif %}</h2>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button class="btn" type="submit">Save loan</button>
+  </form>
+</div>
+
+{% if loans and not plan.error %}
+<div class="card">
+  <h2>Month by month</h2>
+  <div class="table-scroll schedule-scroll">
+    <table>
+      <tr>
+        <th class="num">Month</th><th>Date</th><th class="num">Interest</th>
+        <th class="num">Payment</th><th class="num">Balance left</th>
+      </tr>
+      {% for row in plan.schedule %}
+      <tr>
+        <td class="num">{{ row.month }}</td>
+        <td>{{ row.date|date:"N j, Y" }}</td>
+        <td class="num">${{ row.interest|floatformat:2|intcomma }}</td>
+        <td class="num">${{ row.payment|floatformat:2|intcomma }}</td>
+        <td class="num">${{ row.balance|floatformat:2|intcomma }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+</div>
+{% endif %}
+
+{% endblock %}

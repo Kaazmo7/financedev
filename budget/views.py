@@ -12,8 +12,8 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import ai
-from .forms import CSVImportForm, LoanPayoffForm, TransactionEditForm
-from .loan_payoff import simulate_payoff
+from .forms import CSVImportForm, LoanForm, LoanPayoffForm, StudentLoanPlanForm, TransactionEditForm
+from .loan_payoff import plan_payoff, simulate_payoff
 from .models import (
     Account,
     Category,
@@ -21,6 +21,7 @@ from .models import (
     ContributionLimit,
     Goal,
     IncomeProfile,
+    Loan,
     NetWorthSnapshot,
     RecurringItem,
     Transaction,
@@ -328,6 +329,77 @@ def loan_payoff(request):
         "months_saved": months_saved,
     }
     return render(request, "budget/loan_payoff.html", context)
+
+
+def _student_loan_plan(request):
+    plan_form = StudentLoanPlanForm(request.GET or None)
+    extra = Decimal("0.00")
+    strategy = "avalanche"
+    if plan_form.is_valid():
+        entered = plan_form.cleaned_data.get("extra_monthly")
+        if entered is not None:
+            extra = entered
+        strategy = plan_form.cleaned_data.get("strategy") or "avalanche"
+
+    loans = list(Loan.objects.all())
+    # plan_payoff copies the numbers into its own state, so the same rows can be planned twice.
+    plan = plan_payoff(loans, extra, strategy, start=date.today())
+    baseline = plan_payoff(loans, Decimal("0.00"), strategy, start=date.today())
+    months_saved = None
+    interest_saved = None
+    if plan["error"] is None and baseline["error"] is None:
+        months_saved = baseline["months"] - plan["months"]
+        interest_saved = baseline["total_interest"] - plan["total_interest"]
+    return {
+        "plan_form": plan_form,
+        "loans": loans,
+        "extra": extra,
+        "strategy": strategy,
+        "plan": plan,
+        "baseline": baseline,
+        "months_saved": months_saved,
+        "interest_saved": interest_saved,
+    }
+
+
+@login_required
+def student_loans(request):
+    if request.method == "POST":
+        form = LoanForm(request.POST)
+        if form.is_valid():
+            loan = form.save()
+            messages.success(request, f"Added {loan.name}.")
+            return redirect("budget:student_loans")
+    else:
+        form = LoanForm()
+
+    context = _student_loan_plan(request)
+    context["form"] = form
+    return render(request, "budget/student_loans.html", context)
+
+
+@login_required
+def student_loan_edit(request, pk):
+    loan = get_object_or_404(Loan, pk=pk)
+    if request.method == "POST":
+        form = LoanForm(request.POST, instance=loan)
+        if form.is_valid():
+            form.save()
+            messages.success(request, f"Updated {loan.name}.")
+            return redirect("budget:student_loans")
+    else:
+        form = LoanForm(instance=loan)
+    return render(request, "budget/student_loan_edit.html", {"form": form, "loan": loan})
+
+
+@login_required
+def student_loan_delete(request, pk):
+    loan = get_object_or_404(Loan, pk=pk)
+    if request.method == "POST":
+        name = loan.name
+        loan.delete()
+        messages.success(request, f"Deleted {name}.")
+    return redirect("budget:student_loans")
 
 
 @login_required
