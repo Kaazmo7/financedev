@@ -8,7 +8,7 @@
   .plan-field { display: flex; flex-direction: column; gap: 4px; }
   .plan-field input[type="number"] { width: 140px; }
   .strategy-toggle > div { display: flex; gap: 8px; flex-wrap: wrap; }
-  .strategy-toggle input { width: auto; flex: none; margin: 0; }
+  .strategy-toggle input { flex: none; margin: 0; }
   .strategy-toggle label {
     display: flex; gap: 8px; align-items: center; cursor: pointer;
     background: #10131a; border: 1px solid var(--border); padding: 8px 12px; border-radius: 6px;
@@ -26,8 +26,6 @@
   }
   .errorlist { color: var(--bad); list-style: none; padding: 0; margin: 0 0 8px; font-size: 13px; }
   @media (max-width: 640px) {
-    .plan-form { flex-direction: column; align-items: stretch; }
-    .plan-field input[type="number"], .loan-form input, .loan-form textarea { width: 100%; max-width: none; }
     .strategy-toggle > div { flex-direction: column; }
     .strategy-toggle label { width: 100%; }
   }
