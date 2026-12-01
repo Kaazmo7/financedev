@@ -1,6 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
+from django.core.validators import MinValueValidator
 from django.db import models
 
 # Periods per month used to normalize a paycheck into a monthly figure.
@@ -353,3 +354,40 @@ class ContributionLimit(models.Model):
 
     def __str__(self):
         return f"{self.year} {self.get_account_type_display()}: ${self.limit}"
+
+
+class Loan(models.Model):
+    """A loan on the payoff planner. Kept separate from Account so a student loan can be
+    planned against without also being a net-worth balance."""
+
+    name = models.CharField(max_length=100)
+    balance = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0"))],
+        help_text="Current amount owed.",
+    )
+    apr = models.DecimalField(
+        max_digits=5,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("0"))],
+        help_text="Annual percentage rate as a percent, e.g. 6.530 for 6.53%.",
+    )
+    minimum_payment = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0"))],
+        help_text="Required monthly payment.",
+    )
+    servicer = models.CharField(
+        max_length=100,
+        blank=True,
+        help_text="Optional lender or servicer (Nelnet, MOHELA, a private lender).",
+    )
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name

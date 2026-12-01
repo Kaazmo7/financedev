@@ -7,6 +7,7 @@ from .models import (
     ContributionLimit,
     Goal,
     IncomeProfile,
+    Loan,
     NetWorthSnapshot,
     RecurringItem,
     Transaction,
@@ -72,3 +73,9 @@ class RecurringItemAdmin(admin.ModelAdmin):
 class ContributionLimitAdmin(admin.ModelAdmin):
     list_display = ("year", "account_type", "limit", "catch_up_limit")
     list_filter = ("year", "account_type")
+
+
+@admin.register(Loan)
+class LoanAdmin(admin.ModelAdmin):
+    list_display = ("name", "servicer", "balance", "apr", "minimum_payment")
+    search_fields = ("name", "servicer")

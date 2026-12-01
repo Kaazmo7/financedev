@@ -1,0 +1,30 @@
+{% extends "budget/base.html" %}
+{% block title %}Edit {{ loan.name }} — Finance Dev{% endblock %}
+{% block content %}
+
+<style>
+  .loan-form input, .loan-form textarea { width: 100%; max-width: 420px; }
+  main a { color: var(--accent); }
+  main a:hover { color: var(--text); }
+  .errorlist { color: var(--bad); list-style: none; padding: 0; margin: 0 0 8px; font-size: 13px; }
+  button.linkish {
+    background: none; border: none; padding: 0; color: var(--bad); cursor: pointer; font: inherit; font-size: 14px;
+  }
+</style>
+
+<div class="card loan-form" style="max-width: 520px;">
+  <h1>Edit {{ loan.name }}</h1>
+  <p class="muted"><a href="{% url 'budget:student_loans' %}">Back to the plan</a></p>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button class="btn" type="submit">Save</button>
+  </form>
+  <form method="post" action="{% url 'budget:student_loan_delete' loan.pk %}" style="margin-top: 16px;"
+        onsubmit="return confirm('Delete {{ loan.name|escapejs }}?');">
+    {% csrf_token %}
+    <button class="linkish" type="submit">Delete this loan</button>
+  </form>
+</div>
+
+{% endblock %}
