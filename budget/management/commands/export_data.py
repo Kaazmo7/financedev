@@ -1,14 +1,18 @@
 import csv
-import json
 from datetime import datetime
 from pathlib import Path
 
+from django.apps import apps
 from django.core import serializers
 from django.core.management.base import BaseCommand
 
-from budget.models import Account, Category, Goal, IncomeProfile, NetWorthSnapshot, Transaction
+from budget.models import Transaction
 
-APP_MODELS = [Account, Category, IncomeProfile, Transaction, NetWorthSnapshot, Goal]
+
+def budget_models():
+    """Every concrete budget model, from the app registry, so a new model is
+    part of the backup without editing this command."""
+    return list(apps.get_app_config("budget").get_models())
 
 
 class Command(BaseCommand):
@@ -28,7 +32,7 @@ class Command(BaseCommand):
 
         json_path = out_dir / f"financedev-export-{stamp}.json"
         objects = []
-        for model in APP_MODELS:
+        for model in budget_models():
             objects.extend(model.objects.all())
         with open(json_path, "w") as f:
             f.write(serializers.serialize("json", objects, indent=2))

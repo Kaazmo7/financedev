@@ -33,6 +33,14 @@
   }
   nav .dropdown a { margin: 0; padding: 7px 10px; border-radius: 5px; }
   nav .dropdown a:hover { background: #202430; }
+  nav .dropdown form { margin: 0; }
+  nav .dropdown button {
+    display: block; width: 100%; margin: 0; padding: 7px 10px; border: none; border-radius: 5px;
+    background: none; color: var(--muted); font: inherit; font-size: 14px; font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+  }
+  nav .dropdown button:hover { background: #202430; color: var(--text); }
   main { max-width: 960px; margin: 0 auto; padding: 24px; }
   .card {
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
@@ -94,7 +102,7 @@
         <a href="{% url 'budget:giving_report' %}">Giving Report</a>
         <a href="{% url 'budget:monthly_summary' %}">Monthly Summary</a>
         <a href="/admin/">Admin</a>
-        {% if user.is_authenticated %}<a href="{% url 'logout' %}">Log out</a>{% endif %}
+        {% if user.is_authenticated %}<form method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit">Log out</button></form>{% endif %}
       </div>
     </details>
   </nav>

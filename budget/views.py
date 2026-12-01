@@ -6,8 +6,10 @@ from decimal import Decimal, InvalidOperation
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.db.models import Sum
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import ai
 from .forms import CSVImportForm, LoanPayoffForm, TransactionEditForm
@@ -328,10 +330,14 @@ def transaction_edit(request, pk):
                     messages.success(request, f"Saved a rule: '{keyword}' → {transaction.category}.")
 
             messages.success(request, "Transaction updated.")
-            next_url = request.POST.get("next") or "budget:transactions_list"
-            if next_url.startswith("/"):
+            next_url = request.POST.get("next")
+            if next_url and url_has_allowed_host_and_scheme(
+                next_url,
+                allowed_hosts={request.get_host()},
+                require_https=request.is_secure(),
+            ):
                 return redirect(next_url)
-            return redirect(next_url)
+            return redirect("budget:transactions_list")
     else:
         form = TransactionEditForm(
             initial={
@@ -525,24 +531,39 @@ def _confirm_csv_import(request):
     include_duplicates = request.POST.get("include_duplicates") == "on"
 
     created, skipped_duplicates, auto_categorized = 0, 0, 0
-    for row in data["rows"]:
-        if row["is_duplicate"] and not include_duplicates:
-            skipped_duplicates += 1
-            continue
+    seen_signatures = set()
+    with transaction.atomic():
+        for row in data["rows"]:
+            tx_date = date.fromisoformat(row["date"])
+            description = row["description"]
+            amount = Decimal(row["amount"])
+            # Same rule as the preview: repeated in this batch, or already stored
+            # for this account. The preview flag can be stale by the time the
+            # user confirms, so it is not trusted on its own.
+            signature = (tx_date.isoformat(), description, str(amount))
+            is_duplicate = (
+                row["is_duplicate"]
+                or signature in seen_signatures
+                or _is_duplicate_in_db(account.id, tx_date, description, amount)
+            )
+            seen_signatures.add(signature)
+            if is_duplicate and not include_duplicates:
+                skipped_duplicates += 1
+                continue
 
-        category_id = row["category_id"]
-        if category_id:
-            auto_categorized += 1
+            category_id = row["category_id"]
+            if category_id:
+                auto_categorized += 1
 
-        Transaction.objects.create(
-            account=account,
-            category_id=category_id,
-            date=date.fromisoformat(row["date"]),
-            description=row["description"],
-            amount=Decimal(row["amount"]),
-            imported=True,
-        )
-        created += 1
+            Transaction.objects.create(
+                account=account,
+                category_id=category_id,
+                date=tx_date,
+                description=description,
+                amount=amount,
+                imported=True,
+            )
+            created += 1
 
     request.session.pop(CSV_PREVIEW_SESSION_KEY, None)
 
