@@ -13,6 +13,8 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -20,17 +22,55 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-# This is a personal finance app — before deploying anywhere reachable off your own
-# machine, set a real DJANGO_SECRET_KEY env var and turn DEBUG off.
-SECRET_KEY = os.environ.get(
-    "DJANGO_SECRET_KEY", "django-insecure-!#0w@$)##k4uc*j5mnr9sewg(04y*8$at1c!!6ouxtru7owc=m"
-)
-
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get("DJANGO_DEBUG", "True") == "True"
 
+# SECURITY WARNING: keep the secret key used in production secret!
+# Local dev (DEBUG on, env var unset) keeps the insecure fallback so `runserver`
+# works with no setup. DEBUG off refuses to boot without DJANGO_SECRET_KEY.
+_INSECURE_DEV_SECRET_KEY = "django-insecure-!#0w@$)##k4uc*j5mnr9sewg(04y*8$at1c!!6ouxtru7owc=m"
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
+if not SECRET_KEY:
+    if DEBUG:
+        SECRET_KEY = _INSECURE_DEV_SECRET_KEY
+    else:
+        raise ImproperlyConfigured(
+            "DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is not True."
+        )
+
 ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",")
+
+
+def _env_bool(name, default):
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw == "True"
+
+
+# Secure cookies, HTTPS redirect, and HSTS are off while DEBUG is on so local
+# http://127.0.0.1 keeps working. With DEBUG off they default on. Override each
+# with its env var — including behind a TLS-terminating proxy, which must send
+# the header in DJANGO_SECURE_PROXY_SSL_HEADER (default X-Forwarded-Proto: https)
+# or SECURE_SSL_REDIRECT will loop. HSTS starts at one hour; raise it once the
+# HTTPS setup is known-good. Subdomains and preload stay off on purpose.
+_secure = not DEBUG
+SESSION_COOKIE_SECURE = _env_bool("DJANGO_SESSION_COOKIE_SECURE", _secure)
+CSRF_COOKIE_SECURE = _env_bool("DJANGO_CSRF_COOKIE_SECURE", _secure)
+SECURE_SSL_REDIRECT = _env_bool("DJANGO_SECURE_SSL_REDIRECT", _secure)
+if _secure or os.environ.get("DJANGO_SECURE_HSTS_SECONDS"):
+    SECURE_HSTS_SECONDS = int(os.environ.get("DJANGO_SECURE_HSTS_SECONDS", "3600"))
+
+_proxy_ssl = os.environ.get("DJANGO_SECURE_PROXY_SSL_HEADER")
+if _proxy_ssl is None and _secure:
+    _proxy_ssl = "HTTP_X_FORWARDED_PROTO,https"
+if _proxy_ssl is not None and _proxy_ssl.strip():
+    _proxy_parts = [part.strip() for part in _proxy_ssl.split(",")]
+    if len(_proxy_parts) != 2 or not _proxy_parts[0] or not _proxy_parts[1]:
+        raise ImproperlyConfigured(
+            "DJANGO_SECURE_PROXY_SSL_HEADER must look like 'HTTP_X_FORWARDED_PROTO,https'."
+        )
+    SECURE_PROXY_SSL_HEADER = (_proxy_parts[0], _proxy_parts[1])
 
 
 # Application definition
@@ -48,6 +88,7 @@ INSTALLED_APPS = [
 
 LOGIN_URL = "/accounts/login/"
 LOGIN_REDIRECT_URL = "/"
+LOGOUT_REDIRECT_URL = "/accounts/login/"
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",

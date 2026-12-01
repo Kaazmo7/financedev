@@ -1,9 +1,16 @@
 import io
+import json
+import tempfile
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
 
+from django.apps import apps
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.core.management import call_command
+from django.db.models.manager import BaseManager
+from django.test import Client, TestCase
 from django.urls import reverse
 
 from .loan_payoff import simulate_payoff
@@ -170,6 +177,28 @@ class DashboardViewTests(TestCase):
         self.assertNotIn("Uncategorized", labels)
 
 
+class LogoutTests(TestCase):
+    def setUp(self):
+        User.objects.create_user("tester", password="pw12345!")
+        self.client = Client(enforce_csrf_checks=True)
+        self.client.login(username="tester", password="pw12345!")
+
+    def test_logout_is_post_form_and_get_stays_logged_in(self):
+        page = self.client.get(reverse("budget:dashboard"))
+        self.assertContains(page, f'<form method="post" action="{reverse("logout")}">')
+        self.assertContains(page, "csrfmiddlewaretoken")
+
+        rejected = self.client.get(reverse("logout"))
+        self.assertEqual(rejected.status_code, 405)
+        still_in = self.client.get(reverse("budget:dashboard"))
+        self.assertEqual(still_in.status_code, 200)
+
+        token = self.client.cookies["csrftoken"].value
+        logged_out = self.client.post(reverse("logout"), {"csrfmiddlewaretoken": token})
+        self.assertRedirects(logged_out, reverse("login"), fetch_redirect_response=False)
+        self.assertEqual(self.client.get(reverse("budget:dashboard")).status_code, 302)
+
+
 class CSVImportTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user("tester", password="pw12345!")
@@ -268,6 +297,42 @@ class CSVImportTests(TestCase):
         )
         self.assertEqual(response.context["new_count"], 1)
         self.assertEqual(response.context["duplicate_count"], 1)
+
+    def test_confirm_rechecks_db_and_skips_row_flagged_not_duplicate(self):
+        # Preview stores is_duplicate=False. The same Coffee -4.50 row is in the
+        # database by confirm time (imported elsewhere, or the flag was stale).
+        self._upload("date,description,amount\n2026-08-01,Coffee,-4.50\n")
+        from budget.views import CSV_PREVIEW_SESSION_KEY
+
+        preview = self.client.session[CSV_PREVIEW_SESSION_KEY]
+        self.assertFalse(preview["rows"][0]["is_duplicate"])
+        Transaction.objects.create(
+            account=self.checking, date="2026-08-01", description="Coffee",
+            amount=Decimal("-4.50"),
+        )
+        self.client.post(reverse("budget:import_csv"), {"step": "confirm"}, follow=True)
+        self.assertEqual(
+            Transaction.objects.filter(description="Coffee", amount=Decimal("-4.50")).count(),
+            1,
+        )
+
+    def test_confirm_rolls_back_when_a_later_row_fails(self):
+        self._upload(
+            "date,description,amount\n"
+            "2026-08-01,Coffee,-4.50\n"
+            "2026-08-02,Tea,-3.00\n"
+        )
+        real_create = Transaction.objects.create
+
+        def flaky(*args, **kwargs):
+            if kwargs.get("description") == "Tea":
+                raise RuntimeError("boom")
+            return real_create(*args, **kwargs)
+
+        with patch("budget.views.Transaction.objects.create", side_effect=flaky):
+            with self.assertRaises(RuntimeError):
+                self.client.post(reverse("budget:import_csv"), {"step": "confirm"})
+        self.assertEqual(Transaction.objects.count(), 0)
 
 
 class LoanPayoffSimulationTests(TestCase):
@@ -403,6 +468,66 @@ class TransactionEditTests(TestCase):
         )
         rule = CategoryRule.objects.get(keyword="MYSTERY MERCHANT")
         self.assertEqual(rule.category, self.dining)
+
+    def test_next_redirect_rejects_offsite_urls(self):
+        edit_url = reverse("budget:transaction_edit", args=[self.tx.pk])
+        safe = "/transactions/?month=2026-08"
+        response = self.client.post(edit_url, {"category": self.dining.id, "next": safe})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], safe)
+
+        for evil in ("//evil.example", "https://evil.example/phish", "http://evil.example"):
+            response = self.client.post(edit_url, {"category": self.dining.id, "next": evil})
+            self.assertEqual(response.status_code, 302)
+            self.assertNotIn("evil.example", response["Location"])
+            self.assertEqual(response["Location"], reverse("budget:transactions_list"))
+
+
+class ExportDataTests(TestCase):
+    def test_export_includes_every_budget_model(self):
+        account = Account.objects.create(name="Checking", account_type="checking", balance=Decimal("25.00"))
+        category = Category.objects.create(name="Dining Out", group=Category.GROUP_WANTS)
+        CategoryRule.objects.create(keyword="COFFEE", category=category)
+        Transaction.objects.create(
+            account=account, category=category, date=date(2026, 8, 1),
+            description="Coffee", amount=Decimal("-4.50"),
+        )
+        IncomeProfile.objects.create(gross_pay_per_period=Decimal("2000.00"), pay_frequency="monthly")
+        NetWorthSnapshot.objects.create(
+            date=date(2026, 8, 1), assets_total=Decimal("25.00"),
+            liabilities_total=Decimal("0.00"), net_worth=Decimal("25.00"),
+        )
+        Goal.objects.create(name="Emergency Fund", target_amount=Decimal("1000.00"))
+        RecurringItem.objects.create(
+            name="Rent", category=category, expected_amount=Decimal("-900.00"), day_of_month=1,
+        )
+        ContributionLimit.objects.create(
+            year=2026, account_type="roth_ira", limit=Decimal("7500.00"),
+        )
+
+        queried = []
+        original_all = BaseManager.all
+
+        def spy(self):
+            model = getattr(self, "model", None)
+            if model is not None and model._meta.app_label == "budget":
+                queried.append(model)
+            return original_all(self)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(BaseManager, "all", spy):
+                call_command("export_data", out_dir=tmp)
+            files = list(Path(tmp).glob("financedev-export-*.json"))
+            self.assertEqual(len(files), 1)
+            payload = json.loads(files[0].read_text())
+
+        registry = list(apps.get_app_config("budget").get_models())
+        self.assertEqual(set(queried), set(registry))
+        exported = {row["model"] for row in payload}
+        self.assertEqual(
+            exported,
+            {model._meta.label_lower for model in registry if model.objects.exists()},
+        )
 
 
 class NetWorthTrendTests(TestCase):

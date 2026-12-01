@@ -143,7 +143,7 @@ self-hosting somewhere long-term — the SQLite file is your only copy of your d
 python manage.py test budget -v 2
 ```
 
-57 tests cover: the budget-split math (gross vs. net tithe basis), dashboard net worth and
+69 tests cover: the budget-split math (gross vs. net tithe basis), dashboard net worth and
 actual-spend calculations (including transfer exclusion and budget alerts), CSV import
 (default columns, custom column mapping, debit/credit split columns, sign-flipping, rejecting
 malformed files, the preview/confirm split not creating transactions early, and duplicate
@@ -180,8 +180,13 @@ Set `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=False`, and `DJANGO_ALLOWED_HOSTS` as env
 variables, and put a real database (Postgres) behind it instead of SQLite if it'll see
 concurrent access. SQLite is fine for single-user local/home-server use. Either way, put it
 behind a reverse proxy (nginx, Caddy) for real HTTPS if it's reachable off your own machine —
-this app holds real financial data and ships no TLS termination of its own. Session cookies
-are already scoped to a 14-day rolling expiry that clears on browser close
+this app holds real financial data and ships no TLS termination of its own. When
+`DJANGO_DEBUG` is not `True`, the process refuses to start without `DJANGO_SECRET_KEY`, and
+secure cookies, `SECURE_SSL_REDIRECT`, `SECURE_HSTS_SECONDS` (3600), and
+`SECURE_PROXY_SSL_HEADER` (`HTTP_X_FORWARDED_PROTO,https`) turn on so a TLS-terminating
+proxy is recognized. Override any of them with the matching `DJANGO_` env var; set
+`DJANGO_SECURE_SSL_REDIRECT=False` to reach the process over plain HTTP.
+Session cookies are already scoped to a 14-day rolling expiry that clears on browser close
 (`SESSION_COOKIE_AGE` / `SESSION_EXPIRE_AT_BROWSER_CLOSE` in `settings.py`).
 
 ## What's intentionally NOT here
