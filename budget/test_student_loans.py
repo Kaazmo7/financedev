@@ -159,6 +159,29 @@ class PlanPayoffTests(TestCase):
         self.assertEqual(minimum["months"] - extra["months"], 2)
         self.assertEqual(minimum["total_interest"] - extra["total_interest"], Decimal("4.30"))
 
+    def test_avalanche_interest_is_never_higher_than_snowball(self):
+        loans = [
+            {"name": "Credit Card", "balance": Decimal("4000"), "apr": Decimal("22"), "min_payment": Decimal("80")},
+            {"name": "Car Loan", "balance": Decimal("9000"), "apr": Decimal("6"), "min_payment": Decimal("220")},
+            {"name": "Student Loan", "balance": Decimal("15000"), "apr": Decimal("5"), "min_payment": Decimal("150")},
+        ]
+        avalanche = plan_payoff(loans, Decimal("300"), "avalanche", start=START)
+        snowball = plan_payoff(loans, Decimal("300"), "snowball", start=START)
+        self.assertIsNone(avalanche["error"])
+        self.assertLessEqual(avalanche["total_interest"], snowball["total_interest"])
+
+    def test_zero_balance_is_an_empty_plan(self):
+        result = plan_payoff(
+            [{"name": "Paid Off", "balance": Decimal("0"), "apr": Decimal("5"), "min_payment": Decimal("50")}],
+            Decimal("0"),
+            "avalanche",
+            start=START,
+        )
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["months"], 0)
+        self.assertEqual(result["loan_payoffs"], [])
+        self.assertEqual(result["schedule"], [])
+
 
 class StudentLoanPageTests(TestCase):
     def setUp(self):
@@ -206,6 +229,22 @@ class StudentLoanPageTests(TestCase):
             "strategy": "avalanche",
         })
         self.assertEqual(response.context["plan"]["loan_payoffs"][0]["name"], "Large")
+        self.assertLessEqual(
+            response.context["plan"]["total_interest"],
+            response.context["other_plan"]["total_interest"],
+        )
+        self.assertContains(response, "versus Snowball")
+
+    def test_old_payoff_url_redirects_to_the_planner(self):
+        response = self.client.get(reverse("budget:loan_payoff"))
+        self.assertRedirects(response, reverse("budget:student_loans"))
+
+        response = self.client.get(
+            reverse("budget:loan_payoff"), {"extra_monthly_payment": "200"},
+        )
+        self.assertRedirects(
+            response, reverse("budget:student_loans") + "?extra_monthly=200",
+        )
 
     def test_page_shows_the_never_pays_off_error(self):
         self._sample_loan(name="Runaway", balance=Decimal("10000.00"), apr=Decimal("30.000"), minimum_payment=Decimal("5.00"))

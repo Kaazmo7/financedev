@@ -1,6 +1,6 @@
 {% extends "budget/base.html" %}
 {% load humanize %}
-{% block title %}Student Loans — Finance Dev{% endblock %}
+{% block title %}Loan Payoff — Finance Dev{% endblock %}
 {% block content %}
 
 <style>
@@ -34,7 +34,7 @@
 </style>
 
 <div class="card">
-  <h1>Student loan payoff</h1>
+  <h1>Loan payoff</h1>
   <p class="muted">Pay these off, then the extra can move on to the Roth and investing. Avalanche
     puts any extra toward the highest APR. Snowball puts it toward the smallest balance. Either
     way, once a loan is gone its minimum rolls into the next one. Interest is the balance times
@@ -64,7 +64,7 @@
 {% else %}
 <div class="{% if extra > 0 %}grid-2{% endif %}">
   <div class="card">
-    <h2>{% if strategy == "snowball" %}Snowball{% else %}Avalanche{% endif %}</h2>
+    <h2>{{ strategy_label }}</h2>
     <p>Debt-free in <strong>{{ plan.months }} month{{ plan.months|pluralize }}</strong>
       {% if plan.payoff_date %}({{ plan.payoff_date|date:"N j, Y" }}){% endif %}</p>
     <p>Total interest paid: <strong>${{ plan.total_interest|floatformat:2|intcomma }}</strong></p>
@@ -81,6 +81,17 @@
       {% endif %}
     {% else %}
       <p class="muted">Add an extra monthly payment to see the months and interest saved versus paying the minimums only.</p>
+    {% endif %}
+    {% if other_interest_saved is not None %}
+      {% if other_interest_saved > 0 or other_months_saved > 0 %}
+        <p>{{ strategy_label }} saves <strong>${{ other_interest_saved|floatformat:2|intcomma }}</strong>
+          in interest versus {{ other_label }}{% if other_months_saved > 0 %}, and finishes
+          <strong>{{ other_months_saved }} month{{ other_months_saved|pluralize }}</strong> sooner{% endif %}.</p>
+      {% elif other_interest_saved < 0 or other_months_saved < 0 %}
+        <p>In this case {{ other_label }} costs less interest. Worth a look before committing to {{ strategy_label }}.</p>
+      {% else %}
+        <p class="muted">Same result as {{ other_label }} with these loans.</p>
+      {% endif %}
     {% endif %}
   </div>
 

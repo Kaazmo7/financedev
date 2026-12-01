@@ -59,7 +59,7 @@ Then use the app itself (Dashboard, Transactions, Import CSV, and the **Tools** 
   repeated within the same file) are flagged and excluded by default — useful since bank
   exports often overlap date ranges — with a checkbox to import them anyway if a row is
   flagged that genuinely isn't a duplicate (e.g. two identical $5 coffees on the same day).
-- **Loan Payoff** (Tools) — avalanche vs. snowball simulation for your loan accounts
+- **Loan Payoff** (Tools) — avalanche or snowball plan for loans you enter on the page, compared with minimum-only payments. `/loans/payoff/` redirects there.
 - **Net Worth Trend** (Tools) — a snapshot is recorded automatically each time you view the
   current month's dashboard, charted over time
 - **Spending Trends** (Tools) — a 6-month multi-line chart of Giving/Needs/Wants/Savings-Debt
@@ -104,14 +104,17 @@ Transactions can be flagged `is_transfer=True` (via the transaction Edit page) t
 money moved between your own accounts from budget/income totals, so an internal transfer
 doesn't look like real spending or income.
 
-## How the loan payoff simulator works
+## How the loan payoff planner works
 
-`budget/loan_payoff.py` (`simulate_payoff`) runs a month-by-month simulation for each of your
-loan accounts: accrue a month of interest, pay the minimum on every loan, then direct your
-extra monthly payment (plus any minimums freed up from loans already paid off) at the
-priority-ordered target — highest APR for avalanche, smallest balance for snowball — cascading
-to the next loan once one clears. It's a pure function with no Django dependency, so it's
-covered directly by unit tests independent of the view/template layer.
+`budget/loan_payoff.py` (`plan_payoff`) is the only payoff engine. A loan's payoff balance lives
+on the Loan record (name, balance, APR, minimum payment, optional servicer and notes), not on
+an Account. An Account of type loan is still a net-worth liability; the planner does not read
+it, so the plan has one balance. Each month accrues interest at APR/12, rounded half-up to the
+cent, pays every minimum, and sends the rest — including a paid-off loan's minimum — to the
+next loan: highest APR for avalanche, smallest balance for snowball. If that payment does not
+cover the interest, the function returns an error instead of looping. The page at
+`/student-loans/` (Tools → Loan Payoff; `/loans/payoff/` redirects there) also compares the
+plan with minimum-only payments and with the other strategy.
 
 ## Optional: local-LLM assist (Ollama)
 
@@ -143,13 +146,14 @@ self-hosting somewhere long-term — the SQLite file is your only copy of your d
 python manage.py test budget -v 2
 ```
 
-69 tests cover: the budget-split math (gross vs. net tithe basis), dashboard net worth and
+77 tests cover: the budget-split math (gross vs. net tithe basis), dashboard net worth and
 actual-spend calculations (including transfer exclusion and budget alerts), CSV import
 (default columns, custom column mapping, debit/credit split columns, sign-flipping, rejecting
 malformed files, the preview/confirm split not creating transactions early, and duplicate
 detection — both against existing transactions and repeats within the same file), the loan
-payoff simulator (avalanche vs. snowball ordering, the "avalanche never costs more interest
-than snowball" property, and edge cases), per-category budgets and their alerts, transaction
+payoff planner (a known amortization, avalanche vs. snowball ordering and interest, minimum
+rollover, the never-pays-off guard, and the old payoff URL redirect), per-category budgets
+and their alerts, transaction
 search/filter (including switching to all-time search mode), income history (which profile
 applies to which month across a raise, inactive profiles being excluded), spending trends,
 transaction editing and rule-learning, net worth

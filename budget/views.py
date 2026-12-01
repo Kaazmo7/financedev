@@ -9,11 +9,12 @@ from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.db.models import Q, Sum
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import ai
-from .forms import CSVImportForm, LoanForm, LoanPayoffForm, StudentLoanPlanForm, TransactionEditForm
-from .loan_payoff import plan_payoff, simulate_payoff
+from .forms import CSVImportForm, LoanForm, StudentLoanPlanForm, TransactionEditForm
+from .loan_payoff import plan_payoff
 from .models import (
     Account,
     Category,
@@ -283,52 +284,22 @@ def dashboard(request):
     return render(request, "budget/dashboard.html", context)
 
 
-@login_required
 def loan_payoff(request):
-    form = LoanPayoffForm(request.GET or None)
-    extra_payment = Decimal("0")
-    if form.is_valid() and form.cleaned_data.get("extra_monthly_payment") is not None:
-        extra_payment = form.cleaned_data["extra_monthly_payment"]
+    """Old account-based payoff URL. The planner lives at student-loans now."""
+    params = request.GET.copy()
+    legacy_extra = params.get("extra_monthly_payment")
+    if legacy_extra and "extra_monthly" not in params:
+        params["extra_monthly"] = legacy_extra
+    if "extra_monthly_payment" in params:
+        del params["extra_monthly_payment"]
+    url = reverse("budget:student_loans")
+    encoded = params.urlencode()
+    if encoded:
+        url = f"{url}?{encoded}"
+    return redirect(url)
 
-    loan_accounts = Account.objects.filter(account_type="loan", balance__gt=0)
-    loans = [
-        {
-            "name": a.name,
-            "balance": a.balance,
-            "apr": a.interest_rate,
-            "min_payment": a.minimum_payment,
-        }
-        for a in loan_accounts
-    ]
 
-    missing_inputs = [
-        a.name for a in loan_accounts if a.interest_rate is None or a.minimum_payment is None
-    ]
-
-    today = date.today()
-    results = {}
-    for strategy in ("avalanche", "snowball"):
-        sim = simulate_payoff(loans, extra_payment, strategy)
-        sim["debt_free_date"] = _add_months(today, sim["total_months"]) if sim["total_months"] else None
-        sim["payoff_order"] = [
-            (name, month, _add_months(today, month)) for name, month in sim["payoff_order"]
-        ]
-        results[strategy] = sim
-
-    interest_saved = results["snowball"]["total_interest"] - results["avalanche"]["total_interest"]
-    months_saved = results["snowball"]["total_months"] - results["avalanche"]["total_months"]
-
-    context = {
-        "form": form,
-        "extra_payment": extra_payment,
-        "loan_accounts": loan_accounts,
-        "missing_inputs": missing_inputs,
-        "avalanche": results["avalanche"],
-        "snowball": results["snowball"],
-        "interest_saved": interest_saved,
-        "months_saved": months_saved,
-    }
-    return render(request, "budget/loan_payoff.html", context)
+_STRATEGY_LABELS = {"avalanche": "Avalanche", "snowball": "Snowball"}
 
 
 def _student_loan_plan(request):
@@ -342,23 +313,36 @@ def _student_loan_plan(request):
         strategy = plan_form.cleaned_data.get("strategy") or "avalanche"
 
     loans = list(Loan.objects.all())
-    # plan_payoff copies the numbers into its own state, so the same rows can be planned twice.
-    plan = plan_payoff(loans, extra, strategy, start=date.today())
-    baseline = plan_payoff(loans, Decimal("0.00"), strategy, start=date.today())
+    today = date.today()
+    # plan_payoff copies the numbers into its own state, so the same rows can be planned again.
+    plan = plan_payoff(loans, extra, strategy, start=today)
+    baseline = plan_payoff(loans, Decimal("0.00"), strategy, start=today)
+    other_strategy = "snowball" if strategy == "avalanche" else "avalanche"
+    other_plan = plan_payoff(loans, extra, other_strategy, start=today)
     months_saved = None
     interest_saved = None
     if plan["error"] is None and baseline["error"] is None:
         months_saved = baseline["months"] - plan["months"]
         interest_saved = baseline["total_interest"] - plan["total_interest"]
+    other_months_saved = None
+    other_interest_saved = None
+    if plan["error"] is None and other_plan["error"] is None:
+        other_months_saved = other_plan["months"] - plan["months"]
+        other_interest_saved = other_plan["total_interest"] - plan["total_interest"]
     return {
         "plan_form": plan_form,
         "loans": loans,
         "extra": extra,
         "strategy": strategy,
+        "strategy_label": _STRATEGY_LABELS[strategy],
         "plan": plan,
         "baseline": baseline,
         "months_saved": months_saved,
         "interest_saved": interest_saved,
+        "other_label": _STRATEGY_LABELS[other_strategy],
+        "other_plan": other_plan,
+        "other_months_saved": other_months_saved,
+        "other_interest_saved": other_interest_saved,
     }
 
 
