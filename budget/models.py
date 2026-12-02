@@ -1,8 +1,11 @@
 from datetime import date
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
+
+from .paycheck_plan import BUCKETS, allocate
 
 # Periods per month used to normalize a paycheck into a monthly figure.
 PERIODS_PER_MONTH = {
@@ -391,3 +394,66 @@ class Loan(models.Model):
 
     def __str__(self):
         return self.name
+
+
+def _plan_amount(verbose_name, **kwargs):
+    return models.DecimalField(
+        verbose_name, max_digits=10, decimal_places=2, default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0"))], **kwargs,
+    )
+
+
+class PaycheckPlan(models.Model):
+    """The monthly paycheck plan: take-home pay split up front into buckets, each a dollar
+    amount or a percent of take-home. Spouse income is optional bonus income, split
+    separately. One plan; the page edits the first row."""
+
+    take_home = _plan_amount("Monthly take-home pay")
+    bills = _plan_amount("Bills & fixed costs")
+    bills_is_percent = models.BooleanField("%", default=False)
+    spending = _plan_amount("Spending")
+    spending_is_percent = models.BooleanField("%", default=False)
+    extra_loan = _plan_amount("Extra loan payment")
+    extra_loan_is_percent = models.BooleanField("%", default=False)
+    roth = _plan_amount("Roth IRA")
+    roth_is_percent = models.BooleanField("%", default=False)
+    taxable = _plan_amount("Taxable investing")
+    taxable_is_percent = models.BooleanField("%", default=False)
+    emergency = _plan_amount("Emergency fund")
+    emergency_is_percent = models.BooleanField("%", default=False)
+
+    bonus_income = _plan_amount("Spouse monthly income", help_text="Optional bonus income.")
+    bonus_loan = _plan_amount("Bonus to extra loan payment")
+    bonus_savings = _plan_amount("Bonus to savings")
+
+    def __str__(self):
+        return f"Paycheck plan (${self.take_home}/mo)"
+
+    def buckets(self):
+        return [
+            (label, getattr(self, name), getattr(self, f"{name}_is_percent"))
+            for name, label in BUCKETS
+        ]
+
+    def bonus_buckets(self):
+        return [
+            ("Extra loan payment", self.bonus_loan, False),
+            ("Savings", self.bonus_savings, False),
+        ]
+
+    def clean(self):
+        errors = []
+        split = allocate(self.take_home, self.buckets())
+        if split["over"]:
+            errors.append(
+                f"The buckets add up to ${split['allocated']}, which is "
+                f"${-split['unallocated']} more than take-home pay."
+            )
+        bonus = allocate(self.bonus_income, self.bonus_buckets())
+        if bonus["over"]:
+            errors.append(
+                f"The bonus split adds up to ${bonus['allocated']}, which is "
+                f"${-bonus['unallocated']} more than the bonus income."
+            )
+        if errors:
+            raise ValidationError(errors)

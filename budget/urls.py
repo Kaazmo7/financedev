@@ -13,6 +13,7 @@ urlpatterns = [
     path("student-loans/", views.student_loans, name="student_loans"),
     path("student-loans/<int:pk>/edit/", views.student_loan_edit, name="student_loan_edit"),
     path("student-loans/<int:pk>/delete/", views.student_loan_delete, name="student_loan_delete"),
+    path("paycheck-plan/", views.paycheck_plan, name="paycheck_plan"),
     path("net-worth/trend/", views.net_worth_trend, name="net_worth_trend"),
     path("goals/", views.goals, name="goals"),
     path("recurring/", views.recurring_status, name="recurring_status"),

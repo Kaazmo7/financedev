@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django import forms
 
-from .models import Account, Category, Loan
+from .models import Account, Category, Loan, PaycheckPlan
 
 
 class CSVImportForm(forms.Form):
@@ -59,6 +59,13 @@ class LoanForm(forms.ModelForm):
         widgets = {
             "notes": forms.Textarea(attrs={"rows": 2}),
         }
+
+
+class PaycheckPlanForm(forms.ModelForm):
+    # The over-100% guard lives in PaycheckPlan.clean(), which ModelForm validation runs.
+    class Meta:
+        model = PaycheckPlan
+        fields = "__all__"
 
 
 class StudentLoanPlanForm(forms.Form):
