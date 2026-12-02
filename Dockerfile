@@ -10,6 +10,9 @@ RUN pip install --no-cache-dir -r requirements.txt gunicorn
 
 COPY . .
 
+# DEBUG defaults on, so this needs no secret at build time.
+RUN python manage.py collectstatic --noinput
+
 RUN chmod +x /app/entrypoint.sh
 
 EXPOSE 8000

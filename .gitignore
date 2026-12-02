@@ -4,3 +4,4 @@ db.sqlite3
 backups/
 .env
 venv/
+staticfiles/

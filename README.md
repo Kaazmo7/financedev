@@ -178,6 +178,8 @@ instead of running `createsuperuser` by hand.
 This still isn't hardened for the open internet — see below before exposing it beyond your
 own network.
 
+For Fly.io, see [DEPLOY.md](DEPLOY.md).
+
 ## Deploying somewhere other than your own laptop (without Docker)
 
 Set `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=False`, and `DJANGO_ALLOWED_HOSTS` as environment

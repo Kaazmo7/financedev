@@ -1,0 +1,19 @@
+# Fly.io config. Change `app` and `primary_region` to taste; see DEPLOY.md.
+# No [deploy] release_command on purpose: it runs without the volume, so
+# migrations run in entrypoint.sh on the machine that mounts /data.
+app = "financedev"
+primary_region = "ewr"
+
+[env]
+  DJANGO_DEBUG = "False"  # settings default DEBUG on when unset
+  DJANGO_DB_PATH = "/data/db.sqlite3"
+  TZ = "America/New_York"
+  GUNICORN_WORKERS = "1"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+
+[mounts]
+  source = "financedev_data"
+  destination = "/data"
