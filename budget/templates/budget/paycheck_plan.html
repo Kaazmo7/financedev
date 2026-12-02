@@ -1,0 +1,118 @@
+{% extends "budget/base.html" %}
+{% load humanize %}
+{% block title %}Paycheck Plan — Finance Dev{% endblock %}
+{% block content %}
+
+<style>
+  main a { color: var(--accent); }
+  main a:hover { color: var(--text); }
+  .bucket-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  .bucket-row > label:first-child { flex: 1 1 160px; }
+  .bucket-row input[type="number"] { width: 140px; }
+  .bucket-row .pct { display: inline-flex; gap: 6px; align-items: center; min-height: 44px; }
+  .errorlist { color: var(--bad); list-style: none; padding: 0; margin: 0 0 8px; font-size: 13px; }
+  @media (max-width: 640px) {
+    /* Label on its own line; amount and the % box share the next one. */
+    .bucket-row > label:first-child { flex-basis: 100%; }
+    .bucket-row input[type="number"] { flex: 1 1 0; width: auto !important; min-width: 0; }
+  }
+</style>
+
+<div class="card">
+  <h1>Paycheck plan</h1>
+  <p class="muted">Split monthly take-home pay up front. Each bucket is a dollar amount, or a
+    percent of take-home when “%” is checked. Spouse income is separate bonus money.</p>
+</div>
+
+{% if plan %}
+<div class="grid-2">
+  <div class="card">
+    <h2>Take-home ${{ plan.take_home|floatformat:2|intcomma }}</h2>
+    <table>
+      <tr><th>Bucket</th><th class="num">Monthly</th><th class="num">%</th></tr>
+      {% for row in split.rows %}
+      <tr>
+        <td>{{ row.label }}</td>
+        <td class="num">${{ row.amount|floatformat:2|intcomma }}</td>
+        <td class="num">{% if row.percent is not None %}{{ row.percent }}%{% endif %}</td>
+      </tr>
+      {% endfor %}
+      <tr>
+        <td><strong>Unallocated</strong></td>
+        <td class="num {% if split.unallocated < 0 %}neg{% else %}pos{% endif %}"><strong>${{ split.unallocated|floatformat:2|intcomma }}</strong></td>
+        <td></td>
+      </tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Where it goes</h2>
+    <p>Extra loan payment: <strong>${{ loan_extra|floatformat:2|intcomma }}</strong>/mo{% if bonus.rows.0.amount > 0 %}
+      <span class="muted">(includes ${{ bonus.rows.0.amount|floatformat:2|intcomma }} bonus)</span>{% endif %}.
+      <a href="{% url 'budget:student_loans' %}?extra_monthly={{ loan_extra }}">See the payoff plan</a></p>
+    <p>Roth IRA: <strong>${{ roth.annual|floatformat:2|intcomma }}</strong>/yr
+      {% if roth.limit is None %}
+        <span class="muted">— no {{ roth_year }} limit on file.</span>
+      {% elif roth.over_by %}
+        — <span class="neg">${{ roth.over_by|floatformat:2|intcomma }} over</span>
+        the {{ roth_year }} limit of ${{ roth.limit|floatformat:2|intcomma }}.
+      {% else %}
+        — ${{ roth.remaining|floatformat:2|intcomma }} under the {{ roth_year }} limit of
+        ${{ roth.limit|floatformat:2|intcomma }}.
+      {% endif %}
+      <a href="{% url 'budget:contribution_room' %}">Contribution room</a></p>
+    {% if bills_budget %}
+    <p>Bills ${{ amounts.bills|floatformat:2|intcomma }} vs. Needs + Giving category budgets
+      ${{ bills_budget|floatformat:2|intcomma }}.</p>
+    {% endif %}
+    {% if spending_budget %}
+    <p>Spending ${{ amounts.spending|floatformat:2|intcomma }} vs. Wants category budgets
+      ${{ spending_budget|floatformat:2|intcomma }}.</p>
+    {% endif %}
+    {% if amounts.emergency %}
+    <p>Emergency fund ${{ amounts.emergency|floatformat:2|intcomma }}/mo.
+      <a href="{% url 'budget:goals' %}">Goals</a></p>
+    {% endif %}
+  </div>
+</div>
+
+{% if plan.bonus_income %}
+<div class="card">
+  <h2>Bonus ${{ plan.bonus_income|floatformat:2|intcomma }}</h2>
+  <table>
+    <tr><th>Bucket</th><th class="num">Monthly</th></tr>
+    {% for row in bonus.rows %}
+    <tr><td>{{ row.label }}</td><td class="num">${{ row.amount|floatformat:2|intcomma }}</td></tr>
+    {% endfor %}
+    <tr>
+      <td><strong>Unallocated</strong></td>
+      <td class="num {% if bonus.unallocated < 0 %}neg{% else %}pos{% endif %}"><strong>${{ bonus.unallocated|floatformat:2|intcomma }}</strong></td>
+    </tr>
+  </table>
+</div>
+{% endif %}
+{% endif %}
+
+<div class="card" style="max-width: 520px;">
+  <h2>{% if plan %}Edit the plan{% else %}Set up the plan{% endif %}</h2>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <p>{{ form.take_home.label_tag }} {{ form.take_home.errors }} {{ form.take_home }}</p>
+    {% for amount, is_percent in bucket_fields %}
+    <div class="bucket-row">
+      <label for="{{ amount.id_for_label }}">{{ amount.label }}</label>
+      {{ amount }}
+      <label class="pct">{{ is_percent }} %</label>
+      {{ amount.errors }}
+    </div>
+    {% endfor %}
+    <h2>Spouse bonus income</h2>
+    <p>{{ form.bonus_income.label_tag }} {{ form.bonus_income.errors }} {{ form.bonus_income }}</p>
+    <p>{{ form.bonus_loan.label_tag }} {{ form.bonus_loan.errors }} {{ form.bonus_loan }}</p>
+    <p>{{ form.bonus_savings.label_tag }} {{ form.bonus_savings.errors }} {{ form.bonus_savings }}</p>
+    <button class="btn" type="submit">Save plan</button>
+  </form>
+</div>
+
+{% endblock %}

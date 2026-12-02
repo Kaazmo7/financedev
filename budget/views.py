@@ -13,7 +13,7 @@ from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import ai
-from .forms import CSVImportForm, LoanForm, StudentLoanPlanForm, TransactionEditForm
+from .forms import CSVImportForm, LoanForm, PaycheckPlanForm, StudentLoanPlanForm, TransactionEditForm
 from .loan_payoff import plan_payoff
 from .models import (
     Account,
@@ -24,9 +24,11 @@ from .models import (
     IncomeProfile,
     Loan,
     NetWorthSnapshot,
+    PaycheckPlan,
     RecurringItem,
     Transaction,
 )
+from .paycheck_plan import BUCKETS, allocate, roth_annual
 
 GROUP_ORDER = [
     Category.GROUP_GIVING,
@@ -384,6 +386,55 @@ def student_loan_delete(request, pk):
         loan.delete()
         messages.success(request, f"Deleted {name}.")
     return redirect("budget:student_loans")
+
+
+@login_required
+def paycheck_plan(request):
+    plan = PaycheckPlan.objects.first()
+    if request.method == "POST":
+        form = PaycheckPlanForm(request.POST, instance=plan)
+        if form.is_valid():
+            form.save()
+            messages.success(request, "Saved the paycheck plan.")
+            return redirect("budget:paycheck_plan")
+    else:
+        initial = {}
+        profile = _income_profile_for(date.today()) if plan is None else None
+        if profile is not None:
+            initial["take_home"] = profile.monthly_net()
+        form = PaycheckPlanForm(instance=plan, initial=initial)
+
+    context = {
+        "form": form,
+        "bucket_fields": [(form[name], form[f"{name}_is_percent"]) for name, _ in BUCKETS],
+        "plan": plan,
+    }
+    if plan is not None:
+        split = allocate(plan.take_home, plan.buckets())
+        bonus = allocate(plan.bonus_income, plan.bonus_buckets())
+        amounts = {name: row["amount"] for (name, _), row in zip(BUCKETS, split["rows"])}
+        # Plain annual limit: catch-up only applies at 50+.
+        limit_row = ContributionLimit.objects.filter(
+            year=date.today().year, account_type="roth_ira"
+        ).first()
+        roth_limit = limit_row.limit if limit_row else None
+        budgets = dict(
+            Category.objects.filter(monthly_budget__isnull=False)
+            .values_list("group")
+            .annotate(total=Sum("monthly_budget"))
+        )
+        zero = Decimal("0.00")
+        context.update({
+            "split": split,
+            "bonus": bonus,
+            "amounts": amounts,
+            "loan_extra": amounts["extra_loan"] + bonus["rows"][0]["amount"],
+            "roth": roth_annual(amounts["roth"], roth_limit),
+            "roth_year": date.today().year,
+            "bills_budget": budgets.get(Category.GROUP_NEEDS, zero) + budgets.get(Category.GROUP_GIVING, zero),
+            "spending_budget": budgets.get(Category.GROUP_WANTS, zero),
+        })
+    return render(request, "budget/paycheck_plan.html", context)
 
 
 @login_required
