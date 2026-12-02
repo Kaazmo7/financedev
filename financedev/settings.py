@@ -39,6 +39,8 @@ if not SECRET_KEY:
         )
 
 ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",")
+# Full origins incl. scheme, e.g. "https://financedev.fly.dev". Needed for POSTs over HTTPS.
+CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
 
 
 def _env_bool(name, default):
@@ -92,6 +94,7 @@ LOGOUT_REDIRECT_URL = "/accounts/login/"
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -157,7 +160,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = "en-us"
 
-TIME_ZONE = "UTC"
+TIME_ZONE = os.environ.get("TZ") or "UTC"
 
 USE_I18N = True
 
@@ -168,6 +171,8 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
 STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"  # filled by collectstatic in the Dockerfile, served by WhiteNoise
+WHITENOISE_USE_FINDERS = DEBUG  # no collectstatic needed in dev/tests; production still uses STATIC_ROOT
 
 # Session hardening: this app holds real financial data, so don't leave sessions open
 # indefinitely. 2-week rolling session, expires when the browser closes.
