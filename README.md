@@ -1,21 +1,54 @@
 # Finance Dev
 
-A self-hosted personal finance tracker: budget vs. actual, net worth trend, loan payoff
-planning, goals, recurring bills, retirement contribution room, a giving report, and CSV
-import with auto-categorization. Built for a single-income, post-college setup with a fixed
-10% tithe modeled as an automatic, off-the-top deduction before the rest of the budget split.
+A self-hosted, single-user Django app for a post-college, single-income money plan: a monthly paycheck plan, loan payoff, Roth/investing, and keeping spending in check. Works on a phone and a laptop.
 
-## Why gross, off the top, by default
+[![tests](https://github.com/Kaazmo7/financedev/actions/workflows/test.yml/badge.svg)](https://github.com/Kaazmo7/financedev/actions/workflows/test.yml)
 
-The tithe is set to come off **gross pay** by default (`IncomeProfile.tithe_basis = "gross"`).
-That's not the only position Christians hold — plenty tithe off net/take-home pay, reasoning
-that taxes aren't really "yours" to give away first — but it's the more common default:
-Malachi 3:10 ("bring the whole tithe") and the firstfruits language in Proverbs 3:9 and
-Deuteronomy 14:22-23 both point toward giving off the full increase, before anything is
-subtracted from it, rather than off what's left over. It's one field in the admin
-(`tithe_basis`), so switch it to `net` any time — this is a setting, not a hard-coded belief.
+## Screenshots
 
-## Quickstart (local, no Docker)
+![Dashboard: budget vs actual, category budgets, net worth, recent transactions](docs/images/dashboard.png)
+
+![Paycheck plan](docs/images/paycheck-plan.png)
+
+![Student loan payoff planner](docs/images/student-loans.png)
+
+<table>
+  <tr>
+    <td><img src="docs/images/dashboard-mobile.png" alt="Dashboard on a phone" width="300"></td>
+    <td><img src="docs/images/paycheck-plan-mobile.png" alt="Paycheck plan on a phone" width="300"></td>
+  </tr>
+</table>
+
+## Features
+
+- **Monthly paycheck plan** (`/paycheck-plan/`): split take-home pay into six buckets (bills & fixed costs, spending, extra loan payment, Roth IRA, taxable investing, emergency fund). Each bucket is a dollar amount or a percent of take-home, and the page shows what is left unallocated (the form rejects a plan that adds up to more than take-home). Optional spouse income is a separate bonus pot split between an extra loan payment and savings. The Roth bucket is annualized and checked against the plain annual IRA limit for the current year (no age-50 catch-up). The combined extra loan payment links to the loan planner with `?extra_monthly=` filled in.
+- **Student loan payoff planner** (`/student-loans/`): add, edit and delete loans, then get an avalanche or snowball plan with payoff dates and total interest, compared with minimum-only payments and with the other strategy.
+- **Dashboard**: planned vs. actual spend per budget group for the month, per-category budgets, net worth, recent transactions, and an alert when a group or category crosses 90% of its planned spend.
+- **Transactions**: month view, all-time search, category filter, and an edit page to recategorize, mark a transfer, or save the fix as an auto-categorization rule.
+- **CSV import**: map columns, split debit/credit, pick a date format, flip signs. Every upload shows a preview first (parsed row, detected category, new vs. likely duplicate). Duplicates against existing transactions or within the same file are skipped unless you tick them.
+- **Net worth trend**: a snapshot is recorded when you view the current month's dashboard and charted over time.
+- **Spending trends**: 6 months of spend by group, plus a category-by-month table.
+- **Goals**: emergency fund and named savings goals, with a suggested emergency-fund target from trailing 3-month spending.
+- **Income history**: each pay change is a new Income Profile with an effective date, so past months keep their old plan.
+- **Recurring bills**: expected fixed items flagged posted, not yet posted, or overdue.
+- **Contribution room**: year-to-date 401(k) and Roth IRA contributions vs. the IRS limits on file.
+- **Giving report**: year-end giving total by month.
+- **Monthly summary**: a plain-language recap of the month.
+- **Optional local Ollama assist**: categorizes transactions the keyword rules miss and writes the monthly summary. Off by default.
+- **Export/backup**: `export_data` writes a JSON dump and a transactions CSV.
+- **Mobile layout**: responsive templates with phone breakpoints at 640px.
+
+## Tech stack
+
+- Python 3.11 (Docker and CI), Django 5.2
+- SQLite
+- Server-rendered Django templates
+- WhiteNoise for static files
+- gunicorn in Docker
+- GitHub Actions CI (migration check plus the test suite)
+- Fly.io deploy config (`fly.toml`, one machine with a volume for the SQLite file)
+
+## Run locally
 
 ```bash
 python3 -m venv venv && source venv/bin/activate
@@ -24,104 +57,61 @@ pip install -r requirements.txt
 python manage.py migrate
 python manage.py seed_categories             # default categories + starter auto-categorization rules
 python manage.py seed_contribution_limits    # verified 2026 IRS 401(k)/Roth IRA limits
-python manage.py createsuperuser             # this becomes your login for the app AND /admin/
+python manage.py createsuperuser             # your login for the app and /admin/
 
 python manage.py runserver
 ```
 
-Then visit `http://127.0.0.1:8000/` and log in. Use `/admin/` to:
-- Add your **Accounts** (checking, savings, 401k, Roth IRA, brokerage, loans — mark loans'
-  balances as what you owe; they're automatically treated as liabilities)
-- Add an **Income Profile** (your paycheck amount, frequency, effective date, tithe %/basis,
-  and needs/wants/savings split — defaults to 10% gross giving, then 50/30/20 of what's left).
-  When pay changes (a raise, a new job), add a **new** profile with a later effective date
-  instead of editing the old one — see Income History below.
-- Review/add **Category Rules** to improve CSV auto-categorization over time
-- Optionally set a **monthly_budget** on any Category (e.g. Groceries: $400/mo) for a
-  finer-grained budget than the four-group split gives you
-- Add **Goals** (emergency fund / savings), **Recurring Items** (expected bills), and
-  **Contribution Limits** (for future years, once the IRS announces them)
+Visit `http://127.0.0.1:8000/` and log in. In `/admin/`, add your Accounts (loan accounts count as liabilities), an Income Profile, and optionally Category Rules, per-category `monthly_budget` values, Goals, Recurring Items, and future Contribution Limits. Loans for the payoff planner and the paycheck plan are entered on their own pages.
 
-Then use the app itself (Dashboard, Transactions, Import CSV, and the **Tools** menu):
-- **Dashboard** — planned vs. actual per budget bucket for the month, per-category budgets
-  (for any category with one set), net worth, and a banner when a group or category crosses
-  90% of its planned spend
-- **Transactions** — a month view with **search** (switches to searching across all time,
-  since the point of search is usually "find that one purchase from months back") and a
-  **category filter**; each row has an **Edit** link to recategorize, flag as a transfer, and
-  optionally save the correction as a permanent auto-categorization rule
-- **Import CSV** — upload a bank/credit union export. Defaults to `date`/`description`/`amount`
-  columns, but you can map different header names, split debit/credit columns, pick a date
-  format, or flip the sign convention if your bank's export doesn't match. Nothing is saved
-  on upload — you get a **preview** first (per row: parsed date/description/amount, detected
-  category, new vs. likely-duplicate) and only Confirm Import actually creates transactions.
-  Likely duplicates (same account/date/description/amount as one already in the app, or
-  repeated within the same file) are flagged and excluded by default — useful since bank
-  exports often overlap date ranges — with a checkbox to import them anyway if a row is
-  flagged that genuinely isn't a duplicate (e.g. two identical $5 coffees on the same day).
-- **Loan Payoff** (Tools) — avalanche or snowball plan for loans you enter on the page, compared with minimum-only payments. `/loans/payoff/` redirects there.
-- **Net Worth Trend** (Tools) — a snapshot is recorded automatically each time you view the
-  current month's dashboard, charted over time
-- **Spending Trends** (Tools) — a 6-month multi-line chart of Giving/Needs/Wants/Savings-Debt
-  spend, plus a full category-by-month table underneath (the group chart can't show which
-  specific category moved, so the table fills that in)
-- **Goals** (Tools) — emergency fund and named savings goals, with a suggested emergency-fund
-  target based on your trailing 3-month spending
-- **Income History** (Tools) — every Income Profile you've added, most recent first, so a
-  raise or job change is a new row rather than overwriting the record of what used to be true
-- **Recurring Bills** (Tools) — expected fixed items, flagged posted / not yet posted / overdue
-- **Contribution Room** (Tools) — YTD 401(k)/Roth IRA contributions vs. the IRS annual limit
-- **Giving Report** (Tools) — year-end giving total by month, for your own tax records
-- **Monthly Summary** (Tools) — a plain-language recap of the month; upgrades to an
-  AI-generated version if you enable the optional local Ollama integration (see below)
+## Tests
+
+```bash
+python manage.py test budget
+```
+
+92 tests cover the budget split math, dashboard totals and alerts, CSV import and duplicate detection, the paycheck plan, the loan payoff planner, transaction search and editing, income history, the Tools pages, export, and the Ollama integration (mocked, no live server needed).
+
+## Deploy
+
+See [DEPLOY.md](DEPLOY.md) for Fly.io. For local Docker, `docker compose up --build -d` runs the app with gunicorn and keeps the SQLite database in a named volume (copy `.env.example` to `.env` and set `DJANGO_SECRET_KEY` first).
+
+With `DJANGO_DEBUG` off, the app refuses to start without `DJANGO_SECRET_KEY` and turns on secure cookies, HTTPS redirect, and HSTS. Put it behind a TLS-terminating proxy if it is reachable from outside your own machine.
 
 ## How the budget split works
 
-`IncomeProfile.budget_split()` (see `budget/models.py`):
+`IncomeProfile.budget_split()` in `budget/models.py`:
 
-1. Normalizes your paycheck to a monthly figure based on pay frequency.
-2. Takes the tithe % off the top of gross or net (your choice) — this is the fixed, automatic
-   "Giving" amount.
-3. Splits what's left of **net/take-home pay** into needs/wants/savings-debt by your
-   percentages (defaults: 50/30/20).
+1. Converts the paycheck to a monthly figure from the pay frequency.
+2. Takes the tithe percent (default 10%) off the top as the Giving amount, based on gross or net pay (`tithe_basis`, default `gross`; switch it to `net` in the admin).
+3. Splits what is left of net pay into needs, wants, and savings/debt by your percentages (default 50/30/20).
 
-Categories marked `is_fixed=True` (Giving, Housing, Retirement Investing, etc.) represent the
-"happens automatically every paycheck" items.
+The profile used for a month is the most recent active one whose `effective_date` is on or before that month (`_income_profile_for()` in `budget/views.py`). When pay changes, add a new profile instead of editing the old one, so past months still use what was true then.
 
-Which Income Profile applies to a given month isn't just "whichever is active" — it's the
-most recent active profile whose `effective_date` is on or before that month
-(`_income_profile_for()` in `budget/views.py`). Add a new profile with a later effective date
-when pay changes rather than editing the old one; past months keep computing their planned
-budget from whatever was actually true back then, and the current dashboard automatically
-picks up the newest one once its effective date arrives. See Income History (Tools) to review
-the full record.
-
-A category's optional `monthly_budget` works independently of the group-level split above —
-it's a specific dollar target for one category (e.g. Groceries: $400/mo), shown as its own
-card on the dashboard when at least one category has one set, with its own 90%-threshold alert.
-
-Transactions can be flagged `is_transfer=True` (via the transaction Edit page) to exclude
-money moved between your own accounts from budget/income totals, so an internal transfer
-doesn't look like real spending or income.
+A category's `monthly_budget` is a separate dollar target for that one category, shown on the dashboard with its own 90% alert. Transactions marked `is_transfer` are left out of spending and income totals.
 
 ## How the loan payoff planner works
 
-`budget/loan_payoff.py` (`plan_payoff`) is the only payoff engine. A loan's payoff balance lives
-on the Loan record (name, balance, APR, minimum payment, optional servicer and notes), not on
-an Account. An Account of type loan is still a net-worth liability; the planner does not read
-it, so the plan has one balance. Each month accrues interest at APR/12, rounded half-up to the
-cent, pays every minimum, and sends the rest — including a paid-off loan's minimum — to the
-next loan: highest APR for avalanche, smallest balance for snowball. If that payment does not
-cover the interest, the function returns an error instead of looping. The page at
-`/student-loans/` (Tools → Loan Payoff; `/loans/payoff/` redirects there) also compares the
-plan with minimum-only payments and with the other strategy.
+`plan_payoff` in `budget/loan_payoff.py` is the only payoff engine. It reads Loan records (name, balance, APR, minimum payment), not loan Accounts; those stay net-worth liabilities only. Each month it:
 
-## Optional: local-LLM assist (Ollama)
+1. Adds interest at APR/12, rounded half-up to the cent.
+2. Pays every minimum.
+3. Sends the rest of the budget (minimums plus the extra payment, including the minimum of any loan already paid off) to the next loan: highest APR for avalanche, smallest balance for snowball.
 
-`budget/ai.py` can use a locally-running [Ollama](https://ollama.com) model to (a) categorize
-transactions the keyword rules miss, and (b) write the Monthly Summary in natural language.
-Off by default, and everything degrades gracefully without it — no feature requires it, and
-your financial data never leaves your machine either way (no cloud AI calls). To enable:
+If a month's payment does not cover that month's interest, it returns an error instead of looping. The page runs the plan three times: your strategy, minimum-only, and the other strategy, and shows months and interest saved. The old `/loans/payoff/` URL redirects to `/student-loans/`.
+
+## Backups and export
+
+```bash
+python manage.py export_data                         # writes to ./backups
+python manage.py export_data --out-dir /path/to/backups
+```
+
+Writes a timestamped JSON dump (for restore) and `transactions.csv`. The SQLite file is the only copy of your data, so schedule this if you self-host long term.
+
+## Optional: local LLM assist (Ollama)
+
+`budget/ai.py` can use a local [Ollama](https://ollama.com) model to categorize transactions the keyword rules miss and to write the monthly summary. It is off by default, nothing requires it, and no data goes to a cloud AI service.
 
 ```bash
 ollama pull llama3.2   # or another model
@@ -129,81 +119,9 @@ ollama serve
 export DJANGO_OLLAMA_ENABLED=True
 ```
 
-## Backups / exporting your data
-
-```bash
-python manage.py export_data          # writes to ./backups by default
-python manage.py export_data --out-dir /path/to/backups
-```
-
-Writes a full-fidelity JSON dump (for backup/restore) and a `transactions.csv` (for
-spreadsheets or other tools), both timestamped. Run this on a cron/scheduled task if you're
-self-hosting somewhere long-term — the SQLite file is your only copy of your data otherwise.
-
-## Running the tests
-
-```bash
-python manage.py test budget -v 2
-```
-
-77 tests cover: the budget-split math (gross vs. net tithe basis), dashboard net worth and
-actual-spend calculations (including transfer exclusion and budget alerts), CSV import
-(default columns, custom column mapping, debit/credit split columns, sign-flipping, rejecting
-malformed files, the preview/confirm split not creating transactions early, and duplicate
-detection — both against existing transactions and repeats within the same file), the loan
-payoff planner (a known amortization, avalanche vs. snowball ordering and interest, minimum
-rollover, the never-pays-off guard, and the old payoff URL redirect), per-category budgets
-and their alerts, transaction
-search/filter (including switching to all-time search mode), income history (which profile
-applies to which month across a raise, inactive profiles being excluded), spending trends,
-transaction editing and rule-learning, net worth
-snapshot recording, goals progress math, recurring item status, contribution room math, the
-giving report, the monthly summary, and the optional
-Ollama integration (mocked — no live server needed to test it).
-
-## Deploying with Docker
-
-```bash
-cp .env.example .env   # fill in a real DJANGO_SECRET_KEY at minimum
-docker compose up --build -d
-docker compose exec web python manage.py createsuperuser
-```
-
-The compose file persists the SQLite database in a named volume (`financedev-data`, mounted
-at `/app/data`, controlled by `DJANGO_DB_PATH`) so it survives image rebuilds, and mounts
-`./backups` so `export_data` output lands on the host. Set `DJANGO_SUPERUSER_USERNAME` /
-`_EMAIL` / `_PASSWORD` in `.env` to have a superuser created automatically on first boot
-instead of running `createsuperuser` by hand.
-
-This still isn't hardened for the open internet — see below before exposing it beyond your
-own network.
-
-For Fly.io, see [DEPLOY.md](DEPLOY.md).
-
-## Deploying somewhere other than your own laptop (without Docker)
-
-Set `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=False`, and `DJANGO_ALLOWED_HOSTS` as environment
-variables, and put a real database (Postgres) behind it instead of SQLite if it'll see
-concurrent access. SQLite is fine for single-user local/home-server use. Either way, put it
-behind a reverse proxy (nginx, Caddy) for real HTTPS if it's reachable off your own machine —
-this app holds real financial data and ships no TLS termination of its own. When
-`DJANGO_DEBUG` is not `True`, the process refuses to start without `DJANGO_SECRET_KEY`, and
-secure cookies, `SECURE_SSL_REDIRECT`, `SECURE_HSTS_SECONDS` (3600), and
-`SECURE_PROXY_SSL_HEADER` (`HTTP_X_FORWARDED_PROTO,https`) turn on so a TLS-terminating
-proxy is recognized. Override any of them with the matching `DJANGO_` env var; set
-`DJANGO_SECURE_SSL_REDIRECT=False` to reach the process over plain HTTP.
-Session cookies are already scoped to a 14-day rolling expiry that clears on browser close
-(`SESSION_COOKIE_AGE` / `SESSION_EXPIRE_AT_BROWSER_CLOSE` in `settings.py`).
-
 ## What's intentionally NOT here
 
-- No bank credential syncing (Plaid, etc.) — CSV import only, on purpose. Your financial data
-  never leaves your own machine/server. This is a deliberate security tradeoff, not a
-  limitation to "fix" later unless you decide you want it.
-- No investment account API syncing — balances/contributions are manual/CSV entry.
-- No self-employment/irregular-income handling — this build assumes one steady paycheck.
-- Single-user by design (no multi-tenant account model) — it's your own login, gated by
-  Django's normal auth.
-
-See the project's `brainstorm.md` doc (in the Claude project this was built from) for the
-running list of ideas and what's already built vs. still open.
+- No bank credential syncing (Plaid, etc.). CSV import only, so financial data stays on your own machine or server.
+- No investment account API syncing. Balances and contributions are entered by hand or CSV.
+- No self-employment or irregular income handling. It assumes one steady paycheck.
+- Single user by design, behind Django's normal login.
